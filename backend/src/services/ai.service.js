@@ -1,0 +1,305 @@
+import { randomBytes } from "node:crypto";
+import path from "node:path";
+import { Readable } from "node:stream";
+
+const DEFAULT_AI_SERVICE_URL = "http://127.0.0.1:8000";
+const DEFAULT_MAX_VIDEO_BYTES = 500 * 1024 * 1024;
+const DEFAULT_DOWNLOAD_TIMEOUT_MS = 120_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
+const DEFAULT_MAX_RESPONSE_BYTES = 25 * 1024 * 1024;
+const CLOUDINARY_HOST = "res.cloudinary.com";
+const VIDEO_TYPES = new Map([
+  [".mp4", "video/mp4"],
+  [".mov", "video/quicktime"],
+  [".mkv", "video/x-matroska"],
+  [".webm", "video/webm"],
+]);
+
+export class AIServiceError extends Error {
+  constructor(message, statusCode = 502) {
+    super(message);
+    this.name = "AIServiceError";
+    this.statusCode = statusCode;
+  }
+}
+
+export class AIRequestTimeoutError extends AIServiceError {
+  constructor(message = "AI analysis request timed out") {
+    super(message, 504);
+    this.name = "AIRequestTimeoutError";
+  }
+}
+
+export class VideoTooLargeError extends AIServiceError {
+  constructor() {
+    super("Video exceeds the configured AI analysis size limit", 413);
+    this.name = "VideoTooLargeError";
+  }
+}
+
+function positiveInteger(value, fallback, name) {
+  if (value === undefined || value === "") return fallback;
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number <= 0) {
+    throw new AIServiceError(`Invalid ${name} configuration`, 503);
+  }
+  return number;
+}
+
+function getConfiguration(env = process.env) {
+  const serviceURL = env.AI_SERVICE_URL || DEFAULT_AI_SERVICE_URL;
+  let parsedServiceURL;
+  try {
+    parsedServiceURL = new URL(serviceURL);
+  } catch {
+    throw new AIServiceError("AI service URL is not configured correctly", 503);
+  }
+  if (
+    !["http:", "https:"].includes(parsedServiceURL.protocol) ||
+    parsedServiceURL.username ||
+    parsedServiceURL.password ||
+    parsedServiceURL.search ||
+    parsedServiceURL.hash
+  ) {
+    throw new AIServiceError("AI service URL is not configured correctly", 503);
+  }
+
+  return {
+    cloudName: env.CLOUDINARY_CLOUD_NAME,
+    analyzeURL: `${serviceURL.replace(/\/+$/, "")}/api/v1/analyze-video`,
+    maxVideoBytes: positiveInteger(env.AI_VIDEO_MAX_BYTES, DEFAULT_MAX_VIDEO_BYTES, "AI_VIDEO_MAX_BYTES"),
+    downloadTimeoutMs: positiveInteger(env.AI_VIDEO_DOWNLOAD_TIMEOUT_MS, DEFAULT_DOWNLOAD_TIMEOUT_MS, "AI_VIDEO_DOWNLOAD_TIMEOUT_MS"),
+    requestTimeoutMs: positiveInteger(env.AI_SERVICE_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS, "AI_SERVICE_TIMEOUT_MS"),
+    maxResponseBytes: positiveInteger(env.AI_SERVICE_MAX_RESPONSE_BYTES, DEFAULT_MAX_RESPONSE_BYTES, "AI_SERVICE_MAX_RESPONSE_BYTES"),
+  };
+}
+
+function validateCloudinaryVideoURL(value, cloudName) {
+  if (!cloudName) {
+    throw new AIServiceError("Cloudinary is not configured", 503);
+  }
+
+  let videoURL;
+  try {
+    videoURL = new URL(value);
+  } catch {
+    throw new AIServiceError("Stored video URL is invalid", 502);
+  }
+
+  const pathParts = videoURL.pathname.split("/").filter(Boolean);
+  let accountName;
+  try {
+    accountName = decodeURIComponent(pathParts[0] || "");
+  } catch {
+    throw new AIServiceError("Stored video URL is invalid", 502);
+  }
+
+  if (
+    !["http:", "https:"].includes(videoURL.protocol) ||
+    videoURL.hostname !== CLOUDINARY_HOST ||
+    videoURL.username ||
+    videoURL.password ||
+    videoURL.port ||
+    videoURL.hash ||
+    accountName !== cloudName ||
+    pathParts[1] !== "video" ||
+    pathParts[2] !== "upload"
+  ) {
+    throw new AIServiceError("Stored video URL is not from the configured Cloudinary account", 502);
+  }
+
+  const encodedFilename = pathParts.at(-1) || "";
+  let filename;
+  try {
+    filename = path.basename(decodeURIComponent(encodedFilename)).replace(/[^a-zA-Z0-9._-]/g, "_");
+  } catch {
+    throw new AIServiceError("Stored video URL has an invalid filename", 502);
+  }
+  const extension = path.extname(filename).toLowerCase();
+  if (!VIDEO_TYPES.has(extension)) {
+    throw new AIServiceError("Stored video format is not supported for AI analysis", 422);
+  }
+
+  videoURL.protocol = "https:";
+  return { url: videoURL.toString(), filename, extension };
+}
+
+async function* multipartBody({ boundary, videoBody, filename, contentType, summaryLength, language, maxVideoBytes, recordStreamError }) {
+  const line = "\r\n";
+  const field = (name, value) => Buffer.from(
+    `--${boundary}${line}Content-Disposition: form-data; name="${name}"${line}${line}${value}${line}`,
+  );
+
+  yield field("summary_length", summaryLength);
+  if (language) yield field("language", language);
+  yield Buffer.from(
+    `--${boundary}${line}Content-Disposition: form-data; name="file"; filename="${filename}"${line}` +
+    `Content-Type: ${contentType}${line}${line}`,
+  );
+
+  let bytesRead = 0;
+  try {
+    for await (const chunk of Readable.fromWeb(videoBody)) {
+      bytesRead += chunk.length;
+      if (bytesRead > maxVideoBytes) throw new VideoTooLargeError();
+      yield chunk;
+    }
+  } catch (error) {
+    recordStreamError(error);
+    throw error;
+  }
+  if (bytesRead === 0) {
+    const error = new AIServiceError("Cloudinary returned an empty video", 502);
+    recordStreamError(error);
+    throw error;
+  }
+  yield Buffer.from(`${line}--${boundary}--${line}`);
+}
+
+async function readJSONResponse(response, maxBytes) {
+  const declaredLength = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw new AIServiceError("AI service response exceeded the configured limit", 502);
+  }
+  if (!response.body) throw new AIServiceError("AI service returned an empty response", 502);
+
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new AIServiceError("AI service response exceeded the configured limit", 502);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  try {
+    return JSON.parse(Buffer.concat(chunks, total).toString("utf8"));
+  } catch {
+    throw new AIServiceError("AI service returned an invalid response", 502);
+  }
+}
+
+function isTimeoutError(error) {
+  return error?.name === "TimeoutError" || error?.name === "AbortError";
+}
+
+export async function analyzeVideo(videoURL, {
+  summaryLength = "medium",
+  language,
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (!["short", "medium", "detailed"].includes(summaryLength)) {
+    throw new AIServiceError("summary_length must be short, medium, or detailed", 400);
+  }
+  if (language !== undefined && (typeof language !== "string" || !/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(language))) {
+    throw new AIServiceError("language must be a valid language code", 400);
+  }
+
+  const config = getConfiguration(env);
+  const cloudinaryVideo = validateCloudinaryVideoURL(videoURL, config.cloudName);
+  const downloadSignal = AbortSignal.timeout(config.downloadTimeoutMs);
+
+  let downloadResponse;
+  try {
+    downloadResponse = await fetchImpl(cloudinaryVideo.url, {
+      method: "GET",
+      redirect: "manual",
+      signal: downloadSignal,
+    });
+  } catch (error) {
+    if (isTimeoutError(error) || downloadSignal.aborted) throw new AIRequestTimeoutError("Video download timed out");
+    throw new AIServiceError("Video could not be retrieved from Cloudinary", 502);
+  }
+
+  if (downloadResponse.status >= 300 && downloadResponse.status < 400) {
+    await downloadResponse.body?.cancel().catch(() => {});
+    throw new AIServiceError("Cloudinary redirects are not accepted for AI analysis", 502);
+  }
+  if (!downloadResponse.ok || !downloadResponse.body) {
+    await downloadResponse.body?.cancel().catch(() => {});
+    throw new AIServiceError("Video could not be retrieved from Cloudinary", 502);
+  }
+
+  const contentLength = Number(downloadResponse.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > config.maxVideoBytes) {
+    await downloadResponse.body.cancel().catch(() => {});
+    throw new VideoTooLargeError();
+  }
+
+  const remoteContentType = downloadResponse.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  const acceptedTypes = new Set([...VIDEO_TYPES.values(), "application/octet-stream"]);
+  const contentType = acceptedTypes.has(remoteContentType) ? remoteContentType : VIDEO_TYPES.get(cloudinaryVideo.extension);
+  const boundary = `videotube-${randomBytes(18).toString("hex")}`;
+  let streamError;
+  const body = multipartBody({
+    boundary,
+    videoBody: downloadResponse.body,
+    filename: cloudinaryVideo.filename,
+    contentType,
+    summaryLength,
+    language,
+    maxVideoBytes: config.maxVideoBytes,
+    recordStreamError: (error) => { streamError = error; },
+  });
+  const requestSignal = AbortSignal.timeout(config.requestTimeoutMs);
+
+  let aiResponse;
+  try {
+    aiResponse = await fetchImpl(config.analyzeURL, {
+      method: "POST",
+      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+      body,
+      duplex: "half",
+      redirect: "error",
+      signal: requestSignal,
+    });
+  } catch (error) {
+    await downloadResponse.body.cancel().catch(() => {});
+    if (streamError instanceof VideoTooLargeError) throw streamError;
+    if (streamError instanceof AIServiceError) throw streamError;
+    if (isTimeoutError(error) || requestSignal.aborted || downloadSignal.aborted) {
+      throw new AIRequestTimeoutError(downloadSignal.aborted ? "Video download timed out" : "AI service request timed out");
+    }
+    throw new AIServiceError("AI service request failed", 502);
+  }
+
+  if (!aiResponse.ok) {
+    await aiResponse.body?.cancel().catch(() => {});
+    throw new AIServiceError("AI service could not analyze the video", 502);
+  }
+
+  let payload;
+  try {
+    payload = await readJSONResponse(aiResponse, config.maxResponseBytes);
+  } catch (error) {
+    if (error instanceof AIServiceError) throw error;
+    if (isTimeoutError(error) || requestSignal.aborted) {
+      throw new AIRequestTimeoutError("AI service request timed out");
+    }
+    throw new AIServiceError("AI service response could not be read", 502);
+  }
+  if (
+    payload?.success !== true ||
+    typeof payload.data?.transcript !== "string" ||
+    !Array.isArray(payload.data?.segments) ||
+    typeof payload.data?.duration !== "number" ||
+    typeof payload.data?.language !== "string" ||
+    typeof payload.data?.title !== "string" ||
+    typeof payload.data?.summary !== "string" ||
+    !Array.isArray(payload.data?.key_points)
+  ) {
+    throw new AIServiceError("AI service returned an invalid analysis response", 502);
+  }
+  return payload.data;
+}
