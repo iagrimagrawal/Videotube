@@ -8,6 +8,7 @@ import { ApiResponse } from "../utils/ApiResponse.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
 const SUMMARY_LENGTHS = new Set(["short", "medium", "detailed"]);
+const DEFAULT_ANALYSIS_LEASE_MS = 15 * 60 * 1000;
 
 const isOwner = (video, user) => video.owner?.toString() === user?._id?.toString();
 
@@ -17,8 +18,72 @@ const validateVideoId = (videoId) => {
   }
 };
 
+const publicAnalysis = (analysis) => {
+  if (!analysis || (!analysis.status && !analysis.leaseToken && !analysis.leaseExpiresAt)) return analysis;
+  const result = typeof analysis.toObject === "function" ? analysis.toObject() : { ...analysis };
+  delete result.status;
+  delete result.leaseToken;
+  delete result.leaseExpiresAt;
+  return result;
+};
+
 const sendAnalysis = (res, data, message) =>
-  res.status(200).json(new ApiResponse(200, data, message));
+  res.status(200).json(new ApiResponse(200, publicAnalysis(data), message));
+
+const leaseDuration = () => {
+  const download = Number(process.env.AI_VIDEO_DOWNLOAD_TIMEOUT_MS) || 120_000;
+  const request = Number(process.env.AI_SERVICE_TIMEOUT_MS) || 600_000;
+  const configured = Number(process.env.AI_ANALYSIS_LEASE_MS) || DEFAULT_ANALYSIS_LEASE_MS;
+  return Math.max(configured, download + request + 60_000);
+};
+
+const acquireAnalysisLease = async (AnalysisModel, videoId, ownerId) => {
+  const now = new Date();
+  const token = new mongoose.Types.ObjectId().toString();
+  const expiresAt = new Date(now.getTime() + leaseDuration());
+  const existing = await AnalysisModel.findOne({ video: videoId });
+
+  if (existing && (existing.status === "completed" || existing.status == null)) {
+    return { cached: existing };
+  }
+  if (existing?.status === "processing" && existing.leaseExpiresAt && existing.leaseExpiresAt > now) {
+    throw new ApiError(409, "Video analysis is already being processed");
+  }
+
+  if (existing) {
+    const recovered = await AnalysisModel.findOneAndUpdate(
+      {
+        _id: existing._id,
+        status: "processing",
+        $or: [
+          { leaseExpiresAt: { $lte: now } },
+          { leaseExpiresAt: { $exists: false } },
+          { leaseExpiresAt: null },
+        ],
+      },
+      { $set: { owner: ownerId, leaseToken: token, leaseExpiresAt: expiresAt } },
+      { new: true },
+    );
+    if (recovered) return { lock: recovered, token };
+    throw new ApiError(409, "Video analysis is already being processed");
+  }
+
+  try {
+    const lock = await AnalysisModel.create({
+      video: videoId,
+      owner: ownerId,
+      status: "processing",
+      leaseToken: token,
+      leaseExpiresAt: expiresAt,
+    });
+    return { lock, token };
+  } catch (error) {
+    if (error?.code !== 11000) throw error;
+    const racedRecord = await AnalysisModel.findOne({ video: videoId });
+    if (racedRecord?.status === "completed" || racedRecord?.status == null) return { cached: racedRecord };
+    throw new ApiError(409, "Video analysis is already being processed");
+  }
+};
 
 export function createAIController({
   VideoModel = Video,
@@ -43,42 +108,44 @@ export function createAIController({
     if (!video) throw new ApiError(404, "Video not found");
     if (!isOwner(video, req.user)) throw new ApiError(403, "Only the video owner can start AI analysis");
 
-    const cachedAnalysis = await VideoAnalysisModel.findOne({ video: videoId });
-    if (cachedAnalysis) return sendAnalysis(res, cachedAnalysis, "Cached video analysis fetched successfully");
+    const lease = await acquireAnalysisLease(VideoAnalysisModel, videoId, video.owner);
+    if (lease.cached) return sendAnalysis(res, lease.cached, "Cached video analysis fetched successfully");
 
-    let analysisData;
     try {
-      analysisData = await aiAnalysisService(video.videoFile, {
+      const analysisData = await aiAnalysisService(video.videoFile, {
         summaryLength,
         language: normalizedLanguage,
       });
-    } catch (error) {
-      if (error instanceof AIServiceError) {
-        throw new ApiError(error.statusCode, error.message);
-      }
-      throw new ApiError(502, "AI service could not analyze this video");
-    }
-
-    try {
-      const savedAnalysis = await VideoAnalysisModel.create({
-        video: video._id,
-        owner: video.owner,
-        transcript: analysisData.transcript,
-        segments: analysisData.segments,
-        duration: analysisData.duration,
-        language: analysisData.language,
-        title: analysisData.title,
-        summary: analysisData.summary,
-        key_points: analysisData.key_points,
-      });
+      const savedAnalysis = await VideoAnalysisModel.findOneAndUpdate(
+        { _id: lease.lock._id, status: "processing", leaseToken: lease.token },
+        {
+          $set: {
+            status: "completed",
+            transcript: analysisData.transcript,
+            segments: analysisData.segments,
+            duration: analysisData.duration,
+            language: analysisData.language,
+            title: analysisData.title,
+            summary: analysisData.summary,
+            key_points: analysisData.key_points,
+          },
+          $unset: { leaseToken: 1, leaseExpiresAt: 1 },
+        },
+        { new: true, runValidators: true },
+      );
+      if (!savedAnalysis) throw new ApiError(409, "Video analysis lock expired before completion; retry the request");
       return sendAnalysis(res, savedAnalysis, "Video analyzed successfully");
     } catch (error) {
-      // Another request may have completed analysis between the cache lookup and save.
-      if (error?.code === 11000) {
-        const existingAnalysis = await VideoAnalysisModel.findOne({ video: videoId });
-        if (existingAnalysis) return sendAnalysis(res, existingAnalysis, "Cached video analysis fetched successfully");
+      if (error instanceof ApiError) throw error;
+      if (error instanceof AIServiceError) throw new ApiError(error.statusCode, error.message);
+      throw new ApiError(502, "AI service could not analyze this video");
+    } finally {
+      try {
+        await VideoAnalysisModel.deleteOne({ _id: lease.lock._id, status: "processing", leaseToken: lease.token });
+      } catch {
+        // The lease expiry makes a failed release recoverable after a server/database interruption.
+        console.error("Failed to release video analysis lease");
       }
-      throw error;
     }
   });
 

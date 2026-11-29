@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { Readable } from "node:stream";
 
-const DEFAULT_AI_SERVICE_URL = "http://127.0.0.1:8000";
+const DEFAULT_AI_SERVICE_URL = "http://127.0.0.1:8001";
 const DEFAULT_MAX_VIDEO_BYTES = 500 * 1024 * 1024;
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 120_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
@@ -124,36 +124,65 @@ function validateCloudinaryVideoURL(value, cloudName) {
   return { url: videoURL.toString(), filename, extension };
 }
 
-async function* multipartBody({ boundary, videoBody, filename, contentType, summaryLength, language, maxVideoBytes, recordStreamError }) {
+function createMultipartBody({ boundary, videoBody, filename, contentType, summaryLength, language, maxVideoBytes }) {
+  let sourceStream;
+  let streamError;
+  let completed = false;
   const line = "\r\n";
-  const field = (name, value) => Buffer.from(
-    `--${boundary}${line}Content-Disposition: form-data; name="${name}"${line}${line}${value}${line}`,
-  );
 
-  yield field("summary_length", summaryLength);
-  if (language) yield field("language", language);
-  yield Buffer.from(
-    `--${boundary}${line}Content-Disposition: form-data; name="file"; filename="${filename}"${line}` +
-    `Content-Type: ${contentType}${line}${line}`,
-  );
+  const body = (async function* () {
+    const field = (name, value) => Buffer.from(
+      `--${boundary}${line}Content-Disposition: form-data; name="${name}"${line}${line}${value}${line}`,
+    );
 
-  let bytesRead = 0;
-  try {
-    for await (const chunk of Readable.fromWeb(videoBody)) {
-      bytesRead += chunk.length;
-      if (bytesRead > maxVideoBytes) throw new VideoTooLargeError();
-      yield chunk;
+    yield field("summary_length", summaryLength);
+    if (language) yield field("language", language);
+    yield Buffer.from(
+      `--${boundary}${line}Content-Disposition: form-data; name="file"; filename="${filename}"${line}` +
+      `Content-Type: ${contentType}${line}${line}`,
+    );
+
+    let bytesRead = 0;
+    try {
+      sourceStream = Readable.fromWeb(videoBody);
+      for await (const chunk of sourceStream) {
+        bytesRead += chunk.length;
+        if (bytesRead > maxVideoBytes) throw new VideoTooLargeError();
+        yield chunk;
+      }
+    } catch (error) {
+      streamError = error;
+      throw error;
+    } finally {
+      // Destroy without an error argument; iteration above owns and observes stream errors.
+      if (sourceStream && !sourceStream.destroyed) sourceStream.destroy();
     }
-  } catch (error) {
-    recordStreamError(error);
-    throw error;
-  }
-  if (bytesRead === 0) {
-    const error = new AIServiceError("Cloudinary returned an empty video", 502);
-    recordStreamError(error);
-    throw error;
-  }
-  yield Buffer.from(`${line}--${boundary}--${line}`);
+
+    if (bytesRead === 0) {
+      streamError = new AIServiceError("Cloudinary returned an empty video", 502);
+      throw streamError;
+    }
+    yield Buffer.from(`${line}--${boundary}--${line}`);
+    completed = true;
+  })();
+
+  return {
+    body,
+    get completed() { return completed; },
+    get streamError() { return streamError; },
+    async cancel() {
+      if (sourceStream && !sourceStream.destroyed) {
+        sourceStream.destroy();
+      } else if (!videoBody.locked) {
+        await videoBody.cancel().catch(() => {});
+      }
+      try {
+        await body.return();
+      } catch {
+        // Cancellation can close an active async iterator with a stream error; its request owns it.
+      }
+    },
+  };
 }
 
 async function readJSONResponse(response, maxBytes) {
@@ -241,8 +270,7 @@ export async function analyzeVideo(videoURL, {
   const acceptedTypes = new Set([...VIDEO_TYPES.values(), "application/octet-stream"]);
   const contentType = acceptedTypes.has(remoteContentType) ? remoteContentType : VIDEO_TYPES.get(cloudinaryVideo.extension);
   const boundary = `videotube-${randomBytes(18).toString("hex")}`;
-  let streamError;
-  const body = multipartBody({
+  const multipart = createMultipartBody({
     boundary,
     videoBody: downloadResponse.body,
     filename: cloudinaryVideo.filename,
@@ -250,56 +278,66 @@ export async function analyzeVideo(videoURL, {
     summaryLength,
     language,
     maxVideoBytes: config.maxVideoBytes,
-    recordStreamError: (error) => { streamError = error; },
   });
-  const requestSignal = AbortSignal.timeout(config.requestTimeoutMs);
+  const requestController = new AbortController();
+  const requestTimeoutSignal = AbortSignal.timeout(config.requestTimeoutMs);
+  const requestSignal = AbortSignal.any([requestController.signal, requestTimeoutSignal]);
+  const abortOutgoingRequest = async () => {
+    if (!requestController.signal.aborted) requestController.abort();
+    await multipart.cancel();
+  };
 
-  let aiResponse;
+  let succeeded = false;
   try {
-    aiResponse = await fetchImpl(config.analyzeURL, {
-      method: "POST",
-      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
-      body,
-      duplex: "half",
-      redirect: "error",
-      signal: requestSignal,
-    });
-  } catch (error) {
-    await downloadResponse.body.cancel().catch(() => {});
-    if (streamError instanceof VideoTooLargeError) throw streamError;
-    if (streamError instanceof AIServiceError) throw streamError;
-    if (isTimeoutError(error) || requestSignal.aborted || downloadSignal.aborted) {
-      throw new AIRequestTimeoutError(downloadSignal.aborted ? "Video download timed out" : "AI service request timed out");
+    let aiResponse;
+    try {
+      aiResponse = await fetchImpl(config.analyzeURL, {
+        method: "POST",
+        headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+        body: multipart.body,
+        duplex: "half",
+        redirect: "error",
+        signal: requestSignal,
+      });
+    } catch (error) {
+      if (multipart.streamError instanceof VideoTooLargeError) throw multipart.streamError;
+      if (multipart.streamError instanceof AIServiceError) throw multipart.streamError;
+      if (isTimeoutError(error) || requestTimeoutSignal.aborted || downloadSignal.aborted) {
+        throw new AIRequestTimeoutError(downloadSignal.aborted ? "Video download timed out" : "AI service request timed out");
+      }
+      throw new AIServiceError("AI service request failed", 502);
     }
-    throw new AIServiceError("AI service request failed", 502);
-  }
 
-  if (!aiResponse.ok) {
-    await aiResponse.body?.cancel().catch(() => {});
-    throw new AIServiceError("AI service could not analyze the video", 502);
-  }
-
-  let payload;
-  try {
-    payload = await readJSONResponse(aiResponse, config.maxResponseBytes);
-  } catch (error) {
-    if (error instanceof AIServiceError) throw error;
-    if (isTimeoutError(error) || requestSignal.aborted) {
-      throw new AIRequestTimeoutError("AI service request timed out");
+    if (!aiResponse.ok) {
+      await aiResponse.body?.cancel().catch(() => {});
+      throw new AIServiceError("AI service could not analyze the video", 502);
     }
-    throw new AIServiceError("AI service response could not be read", 502);
+
+    let payload;
+    try {
+      payload = await readJSONResponse(aiResponse, config.maxResponseBytes);
+    } catch (error) {
+      if (error instanceof AIServiceError) throw error;
+      if (isTimeoutError(error) || requestTimeoutSignal.aborted) {
+        throw new AIRequestTimeoutError("AI service request timed out");
+      }
+      throw new AIServiceError("AI service response could not be read", 502);
+    }
+    if (
+      payload?.success !== true ||
+      typeof payload.data?.transcript !== "string" ||
+      !Array.isArray(payload.data?.segments) ||
+      typeof payload.data?.duration !== "number" ||
+      typeof payload.data?.language !== "string" ||
+      typeof payload.data?.title !== "string" ||
+      typeof payload.data?.summary !== "string" ||
+      !Array.isArray(payload.data?.key_points)
+    ) {
+      throw new AIServiceError("AI service returned an invalid analysis response", 502);
+    }
+    succeeded = true;
+    return payload.data;
+  } finally {
+    if (!succeeded || !multipart.completed) await abortOutgoingRequest();
   }
-  if (
-    payload?.success !== true ||
-    typeof payload.data?.transcript !== "string" ||
-    !Array.isArray(payload.data?.segments) ||
-    typeof payload.data?.duration !== "number" ||
-    typeof payload.data?.language !== "string" ||
-    typeof payload.data?.title !== "string" ||
-    typeof payload.data?.summary !== "string" ||
-    !Array.isArray(payload.data?.key_points)
-  ) {
-    throw new AIServiceError("AI service returned an invalid analysis response", 502);
-  }
-  return payload.data;
 }
