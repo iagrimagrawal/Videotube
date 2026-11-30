@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import ReactPlayer from 'react-player'
 import {
@@ -305,6 +305,7 @@ export default function Watch() {
   const { user } = useAuth()
   const playerRef = useRef(null)
   const playerFrameRef = useRef(null)
+  const analysisRequestRef = useRef(0)
 
   const initialMockVideo = mockPlaylist.find((item) => item._id === id) || null
   const [video, setVideo] = useState(initialMockVideo)
@@ -360,6 +361,12 @@ export default function Watch() {
   const [editingCommentId, setEditingCommentId] = useState('')
   const [editingCommentContent, setEditingCommentContent] = useState('')
   const [pendingCommentActionId, setPendingCommentActionId] = useState('')
+  const [analysis, setAnalysis] = useState(null)
+  const [isAnalysisLoading, setIsAnalysisLoading] = useState(false)
+  const [isAnalysisFetching, setIsAnalysisFetching] = useState(false)
+  const [analysisError, setAnalysisError] = useState('')
+  const [canRetryAnalysisFetch, setCanRetryAnalysisFetch] = useState(false)
+  const [isTranscriptExpanded, setIsTranscriptExpanded] = useState(false)
 
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search])
   const activeListId = searchParams.get('list')
@@ -434,6 +441,101 @@ export default function Watch() {
       isMounted = false
     }
   }, [id])
+
+  const getAnalysisErrorMessage = useCallback((error) => {
+    const status = error?.response?.status
+    if (status === 409) return 'Analysis is already running. Check again shortly for the result.'
+    if (status === 401) return 'Please sign in again to access AI video insights.'
+    if (status === 403) return 'You do not have permission to access this video analysis.'
+    if (status === 404) return 'Analysis is not available yet.'
+    if (status === 429) return 'The AI service is receiving too many requests. Please try again later.'
+    return 'AI video insights could not be loaded. Please try again.'
+  }, [])
+
+  const fetchSavedAnalysis = useCallback(async (videoId, { reportMissing = false } = {}) => {
+    const requestId = ++analysisRequestRef.current
+    setIsAnalysisFetching(true)
+    setAnalysisError('')
+    setCanRetryAnalysisFetch(false)
+
+    try {
+      const response = await apiClient.get(`/ai/${videoId}/analysis`)
+      if (requestId !== analysisRequestRef.current) return
+      setAnalysis(response.data.data)
+    } catch (error) {
+      if (requestId !== analysisRequestRef.current) return
+      if (error.response?.status === 404) {
+        setAnalysis(null)
+        if (reportMissing) setAnalysisError('Analysis is not available yet. Check again shortly.')
+      } else {
+        setAnalysisError(getAnalysisErrorMessage(error))
+        setCanRetryAnalysisFetch(error.response?.status === 409)
+      }
+    } finally {
+      if (requestId === analysisRequestRef.current) setIsAnalysisFetching(false)
+    }
+  }, [getAnalysisErrorMessage])
+
+  useEffect(() => {
+    setAnalysis(null)
+    setAnalysisError('')
+    setCanRetryAnalysisFetch(false)
+    setIsAnalysisLoading(false)
+    setIsTranscriptExpanded(false)
+
+    if (isLoadingVideo || !video || video._id !== id || !isObjectId(video._id)) {
+      setIsAnalysisFetching(false)
+      return undefined
+    }
+
+    let isCurrent = true
+    const requestId = ++analysisRequestRef.current
+    setIsAnalysisFetching(true)
+
+    const loadAnalysis = async () => {
+      try {
+        const response = await apiClient.get(`/ai/${video._id}/analysis`)
+        if (isCurrent && requestId === analysisRequestRef.current) {
+          setAnalysis(response.data.data)
+        }
+      } catch (error) {
+        if (!isCurrent || requestId !== analysisRequestRef.current) return
+        if (error.response?.status !== 404) {
+          setAnalysisError(getAnalysisErrorMessage(error))
+        }
+      } finally {
+        if (isCurrent && requestId === analysisRequestRef.current) setIsAnalysisFetching(false)
+      }
+    }
+
+    loadAnalysis()
+    return () => {
+      isCurrent = false
+      analysisRequestRef.current += 1
+    }
+  }, [getAnalysisErrorMessage, id, isLoadingVideo, video?._id])
+
+  const analyzeCurrentVideo = async () => {
+    if (!video || !isObjectId(video._id) || !interactionStats.isOwner || isAnalysisLoading) return
+
+    const requestId = ++analysisRequestRef.current
+    setIsAnalysisLoading(true)
+    setAnalysisError('')
+    setCanRetryAnalysisFetch(false)
+
+    try {
+      const response = await apiClient.post(`/ai/${video._id}/analyze`, {})
+      if (requestId !== analysisRequestRef.current) return
+      setAnalysis(response.data.data)
+      setIsTranscriptExpanded(false)
+    } catch (error) {
+      if (requestId !== analysisRequestRef.current) return
+      setAnalysisError(getAnalysisErrorMessage(error))
+      setCanRetryAnalysisFetch(error.response?.status === 409)
+    } finally {
+      if (requestId === analysisRequestRef.current) setIsAnalysisLoading(false)
+    }
+  }
 
   useEffect(() => {
     if (!video || isLoadingVideo) return undefined
@@ -1470,6 +1572,121 @@ export default function Watch() {
             </strong>
             <p>{video.description}</p>
           </div>
+
+          <section className="ai-insights-card" aria-labelledby="ai-insights-title" aria-busy={isAnalysisFetching || isAnalysisLoading}>
+            <div className="ai-insights-header">
+              <div>
+                <span className="ai-insights-eyebrow">VideoTube AI</span>
+                <h2 id="ai-insights-title">AI Video Insights</h2>
+              </div>
+              {isObjectId(video._id) && interactionStats.isOwner && !analysis && (
+                <button
+                  type="button"
+                  className="ai-analyze-button"
+                  onClick={analyzeCurrentVideo}
+                  disabled={isAnalysisLoading || isAnalysisFetching}
+                >
+                  {isAnalysisLoading ? 'Analyzing video…' : 'Analyze video'}
+                </button>
+              )}
+            </div>
+
+            {analysisError && (
+              <div className="ai-insights-error" role="alert">
+                <span>{analysisError}</span>
+                {canRetryAnalysisFetch && (
+                  <button
+                    type="button"
+                    onClick={() => fetchSavedAnalysis(video._id, { reportMissing: true })}
+                    disabled={isAnalysisFetching || isAnalysisLoading}
+                  >
+                    {isAnalysisFetching ? 'Checking…' : 'Check for result'}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {(isAnalysisFetching || isAnalysisLoading) && (
+              <p className="ai-insights-state" role="status">
+                {isAnalysisLoading ? 'Transcribing and summarizing this video…' : 'Loading saved video insights…'}
+              </p>
+            )}
+
+            {analysis && (
+              <div className="ai-insights-content">
+                <div className="ai-insights-meta">
+                  {analysis.language && <span>Language: {analysis.language}</span>}
+                  {Number.isFinite(analysis.duration) && <span>Duration: {formatTime(analysis.duration)}</span>}
+                </div>
+
+                {analysis.title && <h3 className="ai-insights-title">{analysis.title}</h3>}
+
+                {analysis.summary && (
+                  <div className="ai-insights-block">
+                    <h3>Summary</h3>
+                    <p className="ai-summary-text">{analysis.summary}</p>
+                  </div>
+                )}
+
+                {Array.isArray(analysis.key_points) && analysis.key_points.length > 0 && (
+                  <div className="ai-insights-block">
+                    <h3>Key points</h3>
+                    <ul className="ai-key-points">
+                      {analysis.key_points.map((point, index) => <li key={`${index}-${point}`}>{point}</li>)}
+                    </ul>
+                  </div>
+                )}
+
+                {analysis.transcript && (
+                  <div className="ai-insights-block ai-transcript-block">
+                    <button
+                      type="button"
+                      className="ai-transcript-toggle"
+                      aria-expanded={isTranscriptExpanded}
+                      onClick={() => setIsTranscriptExpanded((expanded) => !expanded)}
+                    >
+                      <span>Transcript</span>
+                      <span>{isTranscriptExpanded ? 'Show less' : 'Show more'}</span>
+                    </button>
+                    <p className={`ai-transcript-text ${isTranscriptExpanded ? 'expanded' : 'collapsed'}`}>
+                      {analysis.transcript}
+                    </p>
+                  </div>
+                )}
+
+                {Array.isArray(analysis.segments) && analysis.segments.length > 0 && (
+                  <div className="ai-insights-block">
+                    <h3>Timestamped segments</h3>
+                    <ol className="ai-segment-list">
+                      {analysis.segments.map((segment, index) => (
+                        <li key={`${segment.start}-${segment.end}-${index}`}>
+                          <button
+                            type="button"
+                            className="ai-segment-time"
+                            onClick={() => seekToSeconds(Number(segment.start) || 0)}
+                            aria-label={`Seek to ${formatTime(Number(segment.start) || 0)}`}
+                          >
+                            {formatTime(Number(segment.start) || 0)}
+                          </button>
+                          <span className="ai-segment-copy">{segment.text}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!analysis && !analysisError && !isAnalysisFetching && !isAnalysisLoading && (
+              <p className="ai-insights-state">
+                {isObjectId(video._id)
+                  ? interactionStats.isOwner
+                    ? 'Generate a summary, key points, and timestamped transcript for this video.'
+                    : 'AI insights are not available for this video yet.'
+                  : 'AI insights are available for videos in your VideoTube library.'}
+              </p>
+            )}
+          </section>
 
           <section className="comments-section" aria-labelledby="comments-title">
             <div className="comments-header">
