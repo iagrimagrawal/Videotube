@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { analyzeVideo, AIServiceError, VideoTooLargeError } from "../src/services/ai.service.js";
+import {
+  analyzeVideo,
+  answerTranscriptQuestion,
+  AIServiceError,
+  VideoTooLargeError,
+} from "../src/services/ai.service.js";
 
 const cloudinaryURL = "https://res.cloudinary.com/example/video/upload/v123/folder/sample.mp4";
 const config = {
   CLOUDINARY_CLOUD_NAME: "example",
   AI_SERVICE_URL: "http://127.0.0.1:8001",
+  AI_SERVICE_TOKEN: "test-ai-service-token-0123456789abcdef0123456789abcdef",
   AI_VIDEO_MAX_BYTES: "1024",
   AI_VIDEO_DOWNLOAD_TIMEOUT_MS: "5000",
   AI_SERVICE_TIMEOUT_MS: "5000",
@@ -48,7 +54,9 @@ test("streams Cloudinary video to FastAPI as multipart file and returns analysis
 
   assert.deepEqual(result, analysis);
   assert.equal(calls[0].url, "https://res.cloudinary.com/example/video/upload/v123/folder/sample.mp4");
+  assert.equal(calls[0].options.headers?.["X-AI-Service-Token"], undefined);
   assert.equal(calls[1].url, "http://127.0.0.1:8001/api/v1/analyze-video");
+  assert.equal(calls[1].options.headers["X-AI-Service-Token"], config.AI_SERVICE_TOKEN);
   assert.equal(calls[1].options.duplex, "half");
   assert.match(calls[1].options.headers["content-type"], /^multipart\/form-data; boundary=/);
   assert.match(calls[1].multipart, /name="file"; filename="sample\.mp4"/);
@@ -210,4 +218,100 @@ test("defaults to FastAPI on local port 8001 when AI_SERVICE_URL is omitted", as
   const { AI_SERVICE_URL, ...env } = config;
   await analyzeVideo(cloudinaryURL, { env, fetchImpl: fetchMock });
   assert.equal(calls[1], "http://127.0.0.1:8001/api/v1/analyze-video");
+});
+
+test("posts saved transcript, question, and language to FastAPI without downloading video", async () => {
+  let call;
+  const value = {
+    transcript: "Saved transcript text",
+    question: "What did the speaker say?",
+    language: "fr",
+  };
+  const result = await answerTranscriptQuestion(
+    value.transcript,
+    value.question,
+    value.language,
+    {
+      env: config,
+      fetchImpl: async (url, options) => {
+        call = { url, options };
+        return Response.json({ success: true, data: { answer: "Réponse", language: "fr" } });
+      },
+    },
+  );
+  assert.deepEqual(result, { answer: "Réponse", language: "fr" });
+  assert.equal(call.url, "http://127.0.0.1:8001/api/v1/answer-question");
+  assert.equal(call.options.method, "POST");
+  assert.equal(call.options.headers["content-type"], "application/json");
+  assert.equal(call.options.headers["X-AI-Service-Token"], config.AI_SERVICE_TOKEN);
+  assert.deepEqual(JSON.parse(call.options.body), value);
+  assert.equal(call.options.signal.aborted, false);
+});
+
+test("maps FastAPI question-answering rate limits, configuration, provider, and timeout errors safely", async () => {
+  for (const [status, expectedStatus] of [[429, 429], [503, 503], [504, 504], [500, 502]]) {
+    await assert.rejects(
+      answerTranscriptQuestion("Saved transcript", "Question?", "en", {
+        env: config,
+        fetchImpl: async () => new Response("private transcript and provider details", { status }),
+      }),
+      (error) => error instanceof AIServiceError && error.statusCode === expectedStatus
+        && !error.message.includes("private transcript"),
+    );
+  }
+});
+
+test("maps FastAPI request timeout and invalid answer responses safely", async () => {
+  await assert.rejects(
+    answerTranscriptQuestion("Saved transcript", "Question?", "en", {
+      env: config,
+      fetchImpl: async () => { throw new DOMException("provider timeout", "TimeoutError"); },
+    }),
+    (error) => error instanceof AIServiceError && error.statusCode === 504,
+  );
+  await assert.rejects(
+    answerTranscriptQuestion("Saved transcript", "Question?", "en", {
+      env: config,
+      fetchImpl: async () => Response.json({ success: true, data: { answer: "", language: "en" } }),
+    }),
+    (error) => error instanceof AIServiceError && error.statusCode === 502,
+  );
+});
+
+test("validates question size and maps invalid AI service configuration", async () => {
+  await assert.rejects(
+    answerTranscriptQuestion("Saved transcript", " ".repeat(2), "en", { env: config, fetchImpl: async () => {} }),
+    (error) => error instanceof AIServiceError && error.statusCode === 400,
+  );
+  await assert.rejects(
+    answerTranscriptQuestion("Saved transcript", "q".repeat(1_001), "en", { env: config, fetchImpl: async () => {} }),
+    (error) => error instanceof AIServiceError && error.statusCode === 400,
+  );
+  await assert.rejects(
+    answerTranscriptQuestion("Saved transcript", "Question?", "en", {
+      env: { ...config, AI_SERVICE_URL: "not-a-url" },
+      fetchImpl: async () => { throw new Error("must not run"); },
+    }),
+    (error) => error instanceof AIServiceError && error.statusCode === 503,
+  );
+});
+
+test("requires a sufficiently long service token without making a network request", async () => {
+  let fetchCalled = false;
+  await assert.rejects(
+    analyzeVideo(cloudinaryURL, {
+      env: { ...config, AI_SERVICE_TOKEN: "" },
+      fetchImpl: async () => { fetchCalled = true; },
+    }),
+    (error) => error instanceof AIServiceError && error.statusCode === 503
+      && error.message === "AI service authentication is not configured",
+  );
+  await assert.rejects(
+    answerTranscriptQuestion("Transcript", "Question?", "en", {
+      env: { ...config, AI_SERVICE_TOKEN: "too-short" },
+      fetchImpl: async () => { fetchCalled = true; },
+    }),
+    (error) => error instanceof AIServiceError && error.statusCode === 503,
+  );
+  assert.equal(fetchCalled, false);
 });

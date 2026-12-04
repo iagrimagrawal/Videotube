@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
@@ -24,9 +24,10 @@ from app.services.summarization_service import (
 )
 from app.services.transcription_service import TranscriptionError, transcribe_video
 from app.services.video_service import AudioExtractionError
+from app.service_auth import verify_ai_service_token
 from app.utils.file_handler import FileValidationError, save_upload
 
-router = APIRouter(tags=["video analysis"])
+router = APIRouter(tags=["video analysis"], dependencies=[Depends(verify_ai_service_token)])
 logger = logging.getLogger(__name__)
 
 

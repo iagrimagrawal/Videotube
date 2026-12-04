@@ -1,10 +1,11 @@
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from app.config import get_settings
 from app.schemas import ErrorResponse, SummarizeRequest, SummarizeResponse
+from app.service_auth import verify_ai_service_token
 from app.services.summarization_service import (
     SummarizationConfigurationError,
     SummarizationProviderError,
@@ -13,7 +14,7 @@ from app.services.summarization_service import (
     summarize_transcript,
 )
 
-router = APIRouter(tags=["summarization"])
+router = APIRouter(tags=["summarization"], dependencies=[Depends(verify_ai_service_token)])
 logger = logging.getLogger(__name__)
 
 

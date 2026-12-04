@@ -38,6 +38,46 @@ class SummarizeRequest(BaseModel):
         return value.strip()
 
 
+class AnswerQuestionRequest(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "transcript": "The speaker explains that solar panels convert sunlight into electricity.",
+                    "question": "How do solar panels make electricity?",
+                    "language": "en",
+                }
+            ]
+        }
+    )
+
+    transcript: str = Field(
+        min_length=1,
+        max_length=500_000,
+        description="Previously saved transcript text. Transcript contents are not logged.",
+    )
+    question: str = Field(
+        min_length=1,
+        max_length=1_000,
+        description="Question to answer using only the supplied transcript.",
+    )
+    language: str = Field(default="en", min_length=2, max_length=35)
+
+    @field_validator("transcript")
+    @classmethod
+    def transcript_must_contain_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Transcript must contain non-whitespace text")
+        return value.strip()
+
+    @field_validator("question")
+    @classmethod
+    def question_must_contain_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Question must contain non-whitespace text")
+        return value.strip()
+
+
 class SummaryContent(BaseModel):
     title: str = Field(min_length=1)
     summary: str = Field(min_length=1)
@@ -82,6 +122,30 @@ class SummarizeResponse(BaseModel):
                             "The cells convert light into electrical current.",
                             "An inverter makes the electricity usable by appliances.",
                         ],
+                        "language": "en",
+                    },
+                }
+            ]
+        }
+    )
+
+
+class AnswerQuestionData(BaseModel):
+    answer: str = Field(min_length=1)
+    language: str
+
+
+class AnswerQuestionResponse(BaseModel):
+    success: bool = True
+    data: AnswerQuestionData
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "success": True,
+                    "data": {
+                        "answer": "The speaker says solar panels convert sunlight into electricity.",
                         "language": "en",
                     },
                 }

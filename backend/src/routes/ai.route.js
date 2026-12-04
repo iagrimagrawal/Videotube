@@ -1,6 +1,6 @@
 import { Router } from "express";
 
-import { analyzeVideo, getVideoAnalysis } from "../controllers/ai.controller.js";
+import { analyzeVideo, askAboutVideo, getVideoAnalysis } from "../controllers/ai.controller.js";
 import { verifyJWT } from "../middlewares/auth.middleware.js";
 import { ApiError } from "../utils/ApiError.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
@@ -10,6 +10,7 @@ const router = Router();
 router.use(verifyJWT);
 router.post("/:videoId/analyze", analyzeVideo);
 router.get("/:videoId/analysis", getVideoAnalysis);
+router.post("/:videoId/ask", askAboutVideo);
 
 // Keep this route group's errors in the project's response shape without exposing stacks.
 router.use((error, req, res, next) => {

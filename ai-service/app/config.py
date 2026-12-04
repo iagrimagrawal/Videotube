@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
     ffmpeg_binary: str = "ffmpeg"
+    ai_service_token: str | None = None
     llm_provider: str = "groq"
     groq_api_key: str | None = None
     groq_base_url: str = "https://api.groq.com/openai/v1"

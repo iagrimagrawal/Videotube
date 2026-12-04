@@ -7,6 +7,7 @@ const DEFAULT_MAX_VIDEO_BYTES = 500 * 1024 * 1024;
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 120_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_MAX_RESPONSE_BYTES = 25 * 1024 * 1024;
+const MIN_AI_SERVICE_TOKEN_LENGTH = 32;
 const CLOUDINARY_HOST = "res.cloudinary.com";
 const VIDEO_TYPES = new Map([
   [".mp4", "video/mp4"],
@@ -47,6 +48,11 @@ function positiveInteger(value, fallback, name) {
 }
 
 function getConfiguration(env = process.env) {
+  const serviceToken = typeof env.AI_SERVICE_TOKEN === "string" ? env.AI_SERVICE_TOKEN.trim() : "";
+  if (serviceToken.length < MIN_AI_SERVICE_TOKEN_LENGTH) {
+    throw new AIServiceError("AI service authentication is not configured", 503);
+  }
+
   const serviceURL = env.AI_SERVICE_URL || DEFAULT_AI_SERVICE_URL;
   let parsedServiceURL;
   try {
@@ -67,6 +73,8 @@ function getConfiguration(env = process.env) {
   return {
     cloudName: env.CLOUDINARY_CLOUD_NAME,
     analyzeURL: `${serviceURL.replace(/\/+$/, "")}/api/v1/analyze-video`,
+    answerQuestionURL: `${serviceURL.replace(/\/+$/, "")}/api/v1/answer-question`,
+    serviceToken,
     maxVideoBytes: positiveInteger(env.AI_VIDEO_MAX_BYTES, DEFAULT_MAX_VIDEO_BYTES, "AI_VIDEO_MAX_BYTES"),
     downloadTimeoutMs: positiveInteger(env.AI_VIDEO_DOWNLOAD_TIMEOUT_MS, DEFAULT_DOWNLOAD_TIMEOUT_MS, "AI_VIDEO_DOWNLOAD_TIMEOUT_MS"),
     requestTimeoutMs: positiveInteger(env.AI_SERVICE_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS, "AI_SERVICE_TIMEOUT_MS"),
@@ -293,7 +301,10 @@ export async function analyzeVideo(videoURL, {
     try {
       aiResponse = await fetchImpl(config.analyzeURL, {
         method: "POST",
-        headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+        headers: {
+          "content-type": `multipart/form-data; boundary=${boundary}`,
+          "X-AI-Service-Token": config.serviceToken,
+        },
         body: multipart.body,
         duplex: "half",
         redirect: "error",
@@ -340,4 +351,74 @@ export async function analyzeVideo(videoURL, {
   } finally {
     if (!succeeded || !multipart.completed) await abortOutgoingRequest();
   }
+}
+
+export async function answerTranscriptQuestion(transcript, question, language = "en", {
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const normalizedQuestion = typeof question === "string" ? question.trim() : "";
+  if (!normalizedQuestion || Array.from(normalizedQuestion).length > 1_000) {
+    throw new AIServiceError("Question must contain 1 to 1000 characters", 400);
+  }
+  if (typeof transcript !== "string" || !transcript.trim()) {
+    throw new AIServiceError("A saved transcript is required", 404);
+  }
+
+  const config = getConfiguration(env);
+  const timeoutSignal = AbortSignal.timeout(config.requestTimeoutMs);
+  let response;
+  try {
+    response = await fetchImpl(config.answerQuestionURL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "X-AI-Service-Token": config.serviceToken,
+      },
+      body: JSON.stringify({ transcript, question: normalizedQuestion, language }),
+      redirect: "error",
+      signal: timeoutSignal,
+    });
+  } catch (error) {
+    if (isTimeoutError(error) || timeoutSignal.aborted) {
+      throw new AIRequestTimeoutError("AI service request timed out");
+    }
+    throw new AIServiceError("AI service request failed", 502);
+  }
+
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 429) {
+      throw new AIServiceError("AI provider rate limit was reached; retry later", 429);
+    }
+    if (response.status === 503) {
+      throw new AIServiceError("AI service configuration is unavailable", 503);
+    }
+    if (response.status === 504) {
+      throw new AIRequestTimeoutError("AI service request timed out");
+    }
+    throw new AIServiceError("AI service could not answer the question", 502);
+  }
+
+  let payload;
+  try {
+    payload = await readJSONResponse(response, config.maxResponseBytes);
+  } catch (error) {
+    if (error instanceof AIServiceError) throw error;
+    if (isTimeoutError(error) || timeoutSignal.aborted) {
+      throw new AIRequestTimeoutError("AI service request timed out");
+    }
+    throw new AIServiceError("AI service response could not be read", 502);
+  }
+
+  if (
+    payload?.success !== true ||
+    typeof payload.data?.answer !== "string" ||
+    !payload.data.answer.trim() ||
+    typeof payload.data?.language !== "string"
+  ) {
+    throw new AIServiceError("AI service returned an invalid answer response", 502);
+  }
+
+  return { answer: payload.data.answer, language: payload.data.language };
 }

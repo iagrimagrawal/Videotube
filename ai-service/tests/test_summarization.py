@@ -11,7 +11,7 @@ from app.main import app
 from app.routes import summarization as summarization_route
 from app.services import summarization_service
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-AI-Service-Token": "test-ai-service-token-0123456789abcdef0123456789abcdef"})
 SUMMARY = {
     "title": "How Solar Panels Generate Electricity",
     "summary": "The transcript explains how photovoltaic cells convert sunlight into electricity.",

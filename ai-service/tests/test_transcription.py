@@ -12,7 +12,7 @@ from app.routes import transcription as transcription_route
 from app.services.video_service import AudioExtractionError, extract_audio
 from app.utils.file_handler import FileValidationError, validate_upload
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-AI-Service-Token": "test-ai-service-token-0123456789abcdef0123456789abcdef"})
 
 
 def test_rejects_unsupported_extension():

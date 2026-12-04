@@ -14,7 +14,7 @@ from app.services.summarization_service import (
 from app.services.transcription_service import TranscriptionError
 from app.services.video_service import AudioExtractionError
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-AI-Service-Token": "test-ai-service-token-0123456789abcdef0123456789abcdef"})
 TRANSCRIPTION = {
     "transcript": "The video explains how plants use sunlight.",
     "segments": [{"start": 0.0, "end": 5.0, "text": "The video explains how plants use sunlight."}],

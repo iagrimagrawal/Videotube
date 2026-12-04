@@ -32,6 +32,7 @@ import './Watch.css'
 
 const sampleVideoUrl =
   'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4'
+const AI_REQUEST_TIMEOUT_MS = 10 * 60 * 1000
 
 const mockPlaylist = [
   {
@@ -306,6 +307,9 @@ export default function Watch() {
   const playerRef = useRef(null)
   const playerFrameRef = useRef(null)
   const analysisRequestRef = useRef(0)
+  const questionRequestRef = useRef(0)
+  const currentVideoIdRef = useRef(id)
+  currentVideoIdRef.current = id
 
   const initialMockVideo = mockPlaylist.find((item) => item._id === id) || null
   const [video, setVideo] = useState(initialMockVideo)
@@ -362,11 +366,16 @@ export default function Watch() {
   const [editingCommentContent, setEditingCommentContent] = useState('')
   const [pendingCommentActionId, setPendingCommentActionId] = useState('')
   const [analysis, setAnalysis] = useState(null)
+  const [analysisVideoId, setAnalysisVideoId] = useState(null)
   const [isAnalysisLoading, setIsAnalysisLoading] = useState(false)
   const [isAnalysisFetching, setIsAnalysisFetching] = useState(false)
   const [analysisError, setAnalysisError] = useState('')
   const [canRetryAnalysisFetch, setCanRetryAnalysisFetch] = useState(false)
   const [isTranscriptExpanded, setIsTranscriptExpanded] = useState(false)
+  const [questionDraft, setQuestionDraft] = useState('')
+  const [questionExchange, setQuestionExchange] = useState(null)
+  const [isAskingQuestion, setIsAskingQuestion] = useState(false)
+  const [questionError, setQuestionError] = useState('')
 
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search])
   const activeListId = searchParams.get('list')
@@ -387,6 +396,72 @@ export default function Watch() {
     if (typeof window === 'undefined') return `/watch/${targetId}`
     return `${window.location.origin}/watch/${targetId}`
   }, [activeShareVideo?._id, id])
+
+  const hasSavedTranscript = Boolean(
+    video && video._id === id && isObjectId(video._id) &&
+    analysisVideoId === video._id &&
+    typeof analysis?.transcript === 'string' && analysis.transcript.trim()
+  )
+  const currentAnalysis = analysisVideoId === video?._id && video?._id === id ? analysis : null
+  const currentQuestionExchange = questionExchange?.videoId === id ? questionExchange : null
+  const isQuestionPendingForCurrentVideo = isAskingQuestion && currentQuestionExchange !== null
+
+  const getQuestionErrorMessage = useCallback((error) => {
+    const status = error?.response?.status
+    if (status === 400) return 'Please enter a question up to 1,000 characters long.'
+    if (status === 401) return 'Please sign in to ask a question about this video.'
+    if (status === 403) return 'You do not have permission to ask questions about this video.'
+    if (status === 404) return 'A saved transcript is not available for this video yet.'
+    if (status === 409) return 'Video analysis is still processing. Please try again shortly.'
+    if (status === 429) return 'The AI service is busy. Please try again shortly.'
+    if (status >= 500) return 'AI could not answer right now. Please try again later.'
+    return 'Your question could not be answered. Please try again.'
+  }, [])
+
+  useEffect(() => {
+    questionRequestRef.current += 1
+    setQuestionDraft('')
+    setQuestionExchange(null)
+    setQuestionError('')
+    setIsAskingQuestion(false)
+
+    return () => {
+      questionRequestRef.current += 1
+    }
+  }, [id])
+
+  const askQuestion = async (event) => {
+    event.preventDefault()
+    const question = questionDraft.trim()
+    if (!question || question.length > 1000 || isAskingQuestion || !hasSavedTranscript) return
+
+    const videoId = video._id
+    const requestId = ++questionRequestRef.current
+    setQuestionError('')
+    setQuestionExchange({ videoId, question, answer: '' })
+    setIsAskingQuestion(true)
+
+    const isCurrentRequest = () => (
+      requestId === questionRequestRef.current && videoId === currentVideoIdRef.current
+    )
+
+    try {
+      const response = await apiClient.post(`/ai/${videoId}/ask`, { question }, { timeout: AI_REQUEST_TIMEOUT_MS })
+      if (!isCurrentRequest()) return
+      setQuestionExchange({
+        videoId,
+        question,
+        answer: response.data?.data?.answer || '',
+        language: response.data?.data?.language || '',
+      })
+      setQuestionDraft('')
+    } catch (error) {
+      if (!isCurrentRequest()) return
+      setQuestionError(getQuestionErrorMessage(error))
+    } finally {
+      if (isCurrentRequest()) setIsAskingQuestion(false)
+    }
+  }
 
   useEffect(() => {
     let isMounted = true
@@ -462,10 +537,12 @@ export default function Watch() {
       const response = await apiClient.get(`/ai/${videoId}/analysis`)
       if (requestId !== analysisRequestRef.current) return
       setAnalysis(response.data.data)
+      setAnalysisVideoId(videoId)
     } catch (error) {
       if (requestId !== analysisRequestRef.current) return
       if (error.response?.status === 404) {
         setAnalysis(null)
+        setAnalysisVideoId(null)
         if (reportMissing) setAnalysisError('Analysis is not available yet. Check again shortly.')
       } else {
         setAnalysisError(getAnalysisErrorMessage(error))
@@ -478,6 +555,7 @@ export default function Watch() {
 
   useEffect(() => {
     setAnalysis(null)
+    setAnalysisVideoId(null)
     setAnalysisError('')
     setCanRetryAnalysisFetch(false)
     setIsAnalysisLoading(false)
@@ -497,11 +575,13 @@ export default function Watch() {
         const response = await apiClient.get(`/ai/${video._id}/analysis`)
         if (isCurrent && requestId === analysisRequestRef.current) {
           setAnalysis(response.data.data)
+          setAnalysisVideoId(video._id)
         }
       } catch (error) {
         if (!isCurrent || requestId !== analysisRequestRef.current) return
         if (error.response?.status !== 404) {
           setAnalysisError(getAnalysisErrorMessage(error))
+          setCanRetryAnalysisFetch(error.response?.status === 409)
         }
       } finally {
         if (isCurrent && requestId === analysisRequestRef.current) setIsAnalysisFetching(false)
@@ -516,7 +596,7 @@ export default function Watch() {
   }, [getAnalysisErrorMessage, id, isLoadingVideo, video?._id])
 
   const analyzeCurrentVideo = async () => {
-    if (!video || !isObjectId(video._id) || !interactionStats.isOwner || isAnalysisLoading) return
+    if (!video || video._id !== id || !isObjectId(video._id) || !interactionStats.isOwner || isAnalysisLoading) return
 
     const requestId = ++analysisRequestRef.current
     setIsAnalysisLoading(true)
@@ -524,9 +604,10 @@ export default function Watch() {
     setCanRetryAnalysisFetch(false)
 
     try {
-      const response = await apiClient.post(`/ai/${video._id}/analyze`, {})
+      const response = await apiClient.post(`/ai/${video._id}/analyze`, {}, { timeout: AI_REQUEST_TIMEOUT_MS })
       if (requestId !== analysisRequestRef.current) return
       setAnalysis(response.data.data)
+      setAnalysisVideoId(video._id)
       setIsTranscriptExpanded(false)
     } catch (error) {
       if (requestId !== analysisRequestRef.current) return
@@ -1579,7 +1660,7 @@ export default function Watch() {
                 <span className="ai-insights-eyebrow">VideoTube AI</span>
                 <h2 id="ai-insights-title">AI Video Insights</h2>
               </div>
-              {isObjectId(video._id) && interactionStats.isOwner && !analysis && (
+              {video._id === id && isObjectId(video._id) && interactionStats.isOwner && !currentAnalysis && (
                 <button
                   type="button"
                   className="ai-analyze-button"
@@ -1612,32 +1693,32 @@ export default function Watch() {
               </p>
             )}
 
-            {analysis && (
+            {currentAnalysis && (
               <div className="ai-insights-content">
                 <div className="ai-insights-meta">
-                  {analysis.language && <span>Language: {analysis.language}</span>}
-                  {Number.isFinite(analysis.duration) && <span>Duration: {formatTime(analysis.duration)}</span>}
+                  {currentAnalysis.language && <span>Language: {currentAnalysis.language}</span>}
+                  {Number.isFinite(currentAnalysis.duration) && <span>Duration: {formatTime(currentAnalysis.duration)}</span>}
                 </div>
 
-                {analysis.title && <h3 className="ai-insights-title">{analysis.title}</h3>}
+                {currentAnalysis.title && <h3 className="ai-insights-title">{currentAnalysis.title}</h3>}
 
-                {analysis.summary && (
+                {currentAnalysis.summary && (
                   <div className="ai-insights-block">
                     <h3>Summary</h3>
-                    <p className="ai-summary-text">{analysis.summary}</p>
+                    <p className="ai-summary-text">{currentAnalysis.summary}</p>
                   </div>
                 )}
 
-                {Array.isArray(analysis.key_points) && analysis.key_points.length > 0 && (
+                {Array.isArray(currentAnalysis.key_points) && currentAnalysis.key_points.length > 0 && (
                   <div className="ai-insights-block">
                     <h3>Key points</h3>
                     <ul className="ai-key-points">
-                      {analysis.key_points.map((point, index) => <li key={`${index}-${point}`}>{point}</li>)}
+                      {currentAnalysis.key_points.map((point, index) => <li key={`${index}-${point}`}>{point}</li>)}
                     </ul>
                   </div>
                 )}
 
-                {analysis.transcript && (
+                {currentAnalysis.transcript && (
                   <div className="ai-insights-block ai-transcript-block">
                     <button
                       type="button"
@@ -1649,16 +1730,16 @@ export default function Watch() {
                       <span>{isTranscriptExpanded ? 'Show less' : 'Show more'}</span>
                     </button>
                     <p className={`ai-transcript-text ${isTranscriptExpanded ? 'expanded' : 'collapsed'}`}>
-                      {analysis.transcript}
+                      {currentAnalysis.transcript}
                     </p>
                   </div>
                 )}
 
-                {Array.isArray(analysis.segments) && analysis.segments.length > 0 && (
+                {Array.isArray(currentAnalysis.segments) && currentAnalysis.segments.length > 0 && (
                   <div className="ai-insights-block">
                     <h3>Timestamped segments</h3>
                     <ol className="ai-segment-list">
-                      {analysis.segments.map((segment, index) => (
+                      {currentAnalysis.segments.map((segment, index) => (
                         <li key={`${segment.start}-${segment.end}-${index}`}>
                           <button
                             type="button"
@@ -1677,7 +1758,71 @@ export default function Watch() {
               </div>
             )}
 
-            {!analysis && !analysisError && !isAnalysisFetching && !isAnalysisLoading && (
+            {isObjectId(video._id) && video._id === id && (
+              <section className="ai-question-panel" aria-labelledby="ai-question-title" aria-busy={isQuestionPendingForCurrentVideo}>
+                <div className="ai-question-heading">
+                  <div>
+                    <h3 id="ai-question-title">Ask AI About This Video</h3>
+                    <p>Get an answer based on this video’s saved transcript.</p>
+                  </div>
+                </div>
+
+                <form className="ai-question-form" onSubmit={askQuestion}>
+                  <label className="ai-question-label" htmlFor="ai-video-question">Your question</label>
+                  <textarea
+                    id="ai-video-question"
+                    value={questionDraft}
+                    onChange={(event) => {
+                      setQuestionDraft(event.target.value)
+                      if (questionError) setQuestionError('')
+                    }}
+                    placeholder={hasSavedTranscript ? 'What is the main topic discussed in this video?' : 'A saved transcript is needed before you can ask a question.'}
+                    maxLength={1000}
+                    rows={3}
+                    disabled={!hasSavedTranscript || isAnalysisFetching || isQuestionPendingForCurrentVideo}
+                    aria-describedby="ai-question-help"
+                  />
+                  <div className="ai-question-controls">
+                    <span id="ai-question-help" className="ai-question-help">
+                      {hasSavedTranscript
+                        ? `${questionDraft.length}/1,000 characters`
+                        : isAnalysisFetching
+                          ? 'Loading the saved transcript…'
+                          : 'Analyze this video first to create a transcript.'}
+                    </span>
+                    <button
+                      type="submit"
+                      className="ai-question-submit"
+                      disabled={!questionDraft.trim() || questionDraft.trim().length > 1000 || !hasSavedTranscript || isAnalysisFetching || isQuestionPendingForCurrentVideo}
+                    >
+                      {isQuestionPendingForCurrentVideo ? 'Thinking…' : 'Ask AI'}
+                    </button>
+                  </div>
+                </form>
+
+                {questionError && <p className="ai-question-error" role="alert">{questionError}</p>}
+
+                {currentQuestionExchange && (
+                  <div className="ai-question-exchange" aria-live="polite">
+                    <div className="ai-question-message">
+                      <span className="ai-question-message-label">You asked</span>
+                      <p>{currentQuestionExchange.question}</p>
+                    </div>
+                    {isQuestionPendingForCurrentVideo ? (
+                      <p className="ai-question-pending" role="status">Finding an answer in the transcript…</p>
+                    ) : currentQuestionExchange.answer ? (
+                      <div className="ai-answer-message">
+                        <span className="ai-question-message-label">AI answer</span>
+                        <p>{currentQuestionExchange.answer}</p>
+                        {currentQuestionExchange.language && <span className="ai-answer-language">Language: {currentQuestionExchange.language}</span>}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {!currentAnalysis && !analysisError && !isAnalysisFetching && !isAnalysisLoading && (
               <p className="ai-insights-state">
                 {isObjectId(video._id)
                   ? interactionStats.isOwner

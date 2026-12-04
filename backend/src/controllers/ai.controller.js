@@ -2,7 +2,11 @@ import mongoose from "mongoose";
 
 import { VideoAnalysis } from "../models/videoAnalysis.model.js";
 import { Video } from "../models/video.model.js";
-import { analyzeVideo as runAIAnalysis, AIServiceError } from "../services/ai.service.js";
+import {
+  analyzeVideo as runAIAnalysis,
+  answerTranscriptQuestion as runQuestionAnswer,
+  AIServiceError,
+} from "../services/ai.service.js";
 import { ApiError } from "../utils/ApiError.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
@@ -89,6 +93,7 @@ export function createAIController({
   VideoModel = Video,
   VideoAnalysisModel = VideoAnalysis,
   aiAnalysisService = runAIAnalysis,
+  questionAnsweringService = runQuestionAnswer,
 } = {}) {
   const analyzeVideo = asyncHandler(async (req, res) => {
     const { videoId } = req.params;
@@ -161,12 +166,53 @@ export function createAIController({
 
     const analysis = await VideoAnalysisModel.findOne({ video: videoId });
     if (!analysis) throw new ApiError(404, "Video analysis not found");
+    if (analysis.status === "processing") {
+      throw new ApiError(409, "Video analysis is still being processed");
+    }
     return sendAnalysis(res, analysis, "Video analysis fetched successfully");
   });
 
-  return { analyzeVideo, getVideoAnalysis };
+  const askAboutVideo = asyncHandler(async (req, res) => {
+    const { videoId } = req.params;
+    validateVideoId(videoId);
+
+    const rawQuestion = req.body?.question;
+    const question = typeof rawQuestion === "string" ? rawQuestion.trim() : "";
+    if (!question) throw new ApiError(400, "Question is required");
+    if (Array.from(question).length > 1_000) {
+      throw new ApiError(400, "Question must not exceed 1000 characters");
+    }
+
+    const video = await VideoModel.findById(videoId).select("owner isPublished");
+    if (!video) throw new ApiError(404, "Video not found");
+    if (!isOwner(video, req.user) && video.isPublished !== true) {
+      throw new ApiError(403, "Video questions are available only to the owner or viewers of a published video");
+    }
+
+    const analysis = await VideoAnalysisModel.findOne({ video: videoId });
+    if (analysis?.status === "processing") {
+      throw new ApiError(409, "Video analysis is still processing");
+    }
+    if (!analysis || (analysis.status && analysis.status !== "completed") || typeof analysis.transcript !== "string" || !analysis.transcript.trim()) {
+      throw new ApiError(404, "A completed video transcript is not available");
+    }
+
+    try {
+      const answer = await questionAnsweringService(
+        analysis.transcript,
+        question,
+        analysis.language || "en",
+      );
+      return res.status(200).json(new ApiResponse(200, answer, "Video question answered successfully"));
+    } catch (error) {
+      if (error instanceof AIServiceError) throw new ApiError(error.statusCode, error.message);
+      throw new ApiError(502, "AI service could not answer this question");
+    }
+  });
+
+  return { analyzeVideo, getVideoAnalysis, askAboutVideo };
 }
 
-const { analyzeVideo, getVideoAnalysis } = createAIController();
+const { analyzeVideo, getVideoAnalysis, askAboutVideo } = createAIController();
 
-export { analyzeVideo, getVideoAnalysis };
+export { analyzeVideo, getVideoAnalysis, askAboutVideo };

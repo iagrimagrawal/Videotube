@@ -194,6 +194,150 @@ test("maps AI service failures to safe API errors", async () => {
   assert.equal(error.message, "AI service request timed out");
 });
 
+test("rejects invalid video IDs for video questions", async () => {
+  let videoLookups = 0;
+  const { VideoAnalysisModel } = mockModels();
+  const controller = createAIController({
+    VideoModel: { findById: () => { videoLookups += 1; } },
+    VideoAnalysisModel,
+  });
+  const error = await invoke(controller.askAboutVideo, {
+    params: { videoId: "invalid" }, body: { question: "Question?" }, user: { _id: ownerId },
+  }).catch((caught) => caught);
+  assert.equal(error.statusCode, 400);
+  assert.equal(videoLookups, 0);
+});
+
+test("video owner can ask a question using the saved transcript", async () => {
+  const analysis = { status: "completed", transcript: "Saved transcript", language: "fr" };
+  const { VideoModel, VideoAnalysisModel } = mockModels({
+    video: makeVideo({ isPublished: false }),
+    cached: analysis,
+  });
+  let serviceArgs;
+  const controller = createAIController({
+    VideoModel,
+    VideoAnalysisModel,
+    questionAnsweringService: async (...args) => {
+      serviceArgs = args;
+      return { answer: "Réponse du transcript.", language: "fr" };
+    },
+  });
+  const result = await invoke(controller.askAboutVideo, {
+    params: { videoId }, body: { question: "  Que dit la vidéo ?  " }, user: { _id: ownerId },
+  });
+  assert.equal(result.statusCode, 200);
+  assert.deepEqual(result.body.data, { answer: "Réponse du transcript.", language: "fr" });
+  assert.deepEqual(serviceArgs, ["Saved transcript", "Que dit la vidéo ?", "fr"]);
+});
+
+test("authenticated viewer can ask about a published video's saved transcript", async () => {
+  const { VideoModel, VideoAnalysisModel } = mockModels({
+    cached: { status: "completed", transcript: "Published transcript", language: "en" },
+  });
+  let aiCalls = 0;
+  const controller = createAIController({
+    VideoModel,
+    VideoAnalysisModel,
+    questionAnsweringService: async () => { aiCalls += 1; return { answer: "Answer", language: "en" }; },
+  });
+  const result = await invoke(controller.askAboutVideo, {
+    params: { videoId }, body: { question: "What is said?" }, user: { _id: viewerId },
+  });
+  assert.equal(result.statusCode, 200);
+  assert.equal(aiCalls, 1);
+});
+
+test("viewer cannot ask about a private video's transcript", async () => {
+  const { VideoAnalysisModel } = mockModels({
+    video: makeVideo({ isPublished: false }),
+    cached: { status: "completed", transcript: "Private transcript", language: "en" },
+  });
+  let aiCalls = 0;
+  const controller = createAIController({
+    VideoModel: { findById: () => ({ select: async () => makeVideo({ isPublished: false }) }) },
+    VideoAnalysisModel,
+    questionAnsweringService: async () => { aiCalls += 1; },
+  });
+  const error = await invoke(controller.askAboutVideo, {
+    params: { videoId }, body: { question: "What is said?" }, user: { _id: viewerId },
+  }).catch((caught) => caught);
+  assert.equal(error.statusCode, 403);
+  assert.equal(aiCalls, 0);
+});
+
+test("video questions return 404 when the video is missing", async () => {
+  const { VideoAnalysisModel } = mockModels({ video: null });
+  const controller = createAIController({
+    VideoModel: { findById: () => ({ select: async () => null }) },
+    VideoAnalysisModel,
+  });
+  const error = await invoke(controller.askAboutVideo, {
+    params: { videoId }, body: { question: "Question?" }, user: { _id: ownerId },
+  }).catch((caught) => caught);
+  assert.equal(error.statusCode, 404);
+});
+
+test("video questions return 404 when no transcript is saved", async () => {
+  const { VideoModel, VideoAnalysisModel } = mockModels({
+    cached: { status: "completed", transcript: "  ", language: "en" },
+  });
+  let aiCalls = 0;
+  const controller = createAIController({
+    VideoModel,
+    VideoAnalysisModel,
+    questionAnsweringService: async () => { aiCalls += 1; },
+  });
+  const error = await invoke(controller.askAboutVideo, {
+    params: { videoId }, body: { question: "Question?" }, user: { _id: ownerId },
+  }).catch((caught) => caught);
+  assert.equal(error.statusCode, 404);
+  assert.equal(aiCalls, 0);
+});
+
+test("video questions return 409 while analysis is processing", async () => {
+  const { VideoModel, VideoAnalysisModel } = mockModels({
+    cached: { status: "processing", transcript: "", language: "en" },
+  });
+  const controller = createAIController({ VideoModel, VideoAnalysisModel });
+  const error = await invoke(controller.askAboutVideo, {
+    params: { videoId }, body: { question: "Question?" }, user: { _id: ownerId },
+  }).catch((caught) => caught);
+  assert.equal(error.statusCode, 409);
+});
+
+test("video questions reject blank and oversized questions", async () => {
+  const { VideoModel, VideoAnalysisModel } = mockModels();
+  const controller = createAIController({ VideoModel, VideoAnalysisModel });
+  for (const question of ["   ", "q".repeat(1_001)]) {
+    const error = await invoke(controller.askAboutVideo, {
+      params: { videoId }, body: { question }, user: { _id: ownerId },
+    }).catch((caught) => caught);
+    assert.equal(error.statusCode, 400);
+  }
+});
+
+test("video question service errors map rate limits and timeouts safely", async () => {
+  const { VideoModel, VideoAnalysisModel } = mockModels({
+    cached: { status: "completed", transcript: "Saved transcript", language: "en" },
+  });
+  for (const [serviceError, expectedStatus] of [
+    [new AIServiceError("AI provider rate limit was reached; retry later", 429), 429],
+    [new AIServiceError("AI service request timed out", 504), 504],
+  ]) {
+    const controller = createAIController({
+      VideoModel,
+      VideoAnalysisModel,
+      questionAnsweringService: async () => { throw serviceError; },
+    });
+    const error = await invoke(controller.askAboutVideo, {
+      params: { videoId }, body: { question: "Question?" }, user: { _id: ownerId },
+    }).catch((caught) => caught);
+    assert.equal(error.statusCode, expectedStatus);
+    assert.equal(error.message, serviceError.message);
+  }
+});
+
 test("does not log provider errors, tokens, keys, or transcripts", async () => {
   const sensitiveMarker = "API_KEY=unit-test-secret JWT=unit-test-token private transcript";
   const logged = [];
@@ -302,6 +446,18 @@ test("authenticated viewer can read published video analysis", async () => {
   });
   assert.equal(result.statusCode, 200);
   assert.equal(result.body.data, analysis);
+});
+
+test("analysis lookup returns a retryable conflict while processing", async () => {
+  const { VideoModel, VideoAnalysisModel } = mockModels({
+    cached: { _id: "processing-id", status: "processing", leaseExpiresAt: new Date(Date.now() + 60_000) },
+  });
+  const controller = createAIController({ VideoModel, VideoAnalysisModel });
+  const error = await invoke(controller.getVideoAnalysis, {
+    params: { videoId }, user: { _id: ownerId },
+  }).catch((caught) => caught);
+  assert.equal(error.statusCode, 409);
+  assert.equal(error.message, "Video analysis is still being processed");
 });
 
 test("viewer cannot read analysis for an unpublished video", async () => {
