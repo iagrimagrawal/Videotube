@@ -39,8 +39,8 @@ logger = logging.getLogger(__name__)
 )
 async def answer_question(request: AnswerQuestionRequest) -> AnswerQuestionResponse:
     logger.info(
-        "Video question received (transcript_chars=%d, question_chars=%d, language=%s)",
-        len(request.transcript), len(request.question), request.language,
+        "Video question received (transcript_chars=%d, question_chars=%d, conversation_messages=%d, language=%s)",
+        len(request.transcript), len(request.question), len(request.conversation), request.language,
     )
     try:
         data = await run_in_threadpool(
@@ -49,6 +49,8 @@ async def answer_question(request: AnswerQuestionRequest) -> AnswerQuestionRespo
             request.question,
             request.language,
             get_settings(),
+            video_context=request.video_context.model_dump(exclude_none=True) if request.video_context else None,
+            conversation=[message.model_dump() for message in request.conversation],
         )
     except QuestionAnsweringConfigurationError as exc:
         logger.exception("Question-answering configuration failure")

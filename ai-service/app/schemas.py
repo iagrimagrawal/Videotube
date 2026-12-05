@@ -1,4 +1,5 @@
 from enum import Enum
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -38,6 +39,27 @@ class SummarizeRequest(BaseModel):
         return value.strip()
 
 
+class AnswerQuestionContext(BaseModel):
+    title: str | None = Field(default=None, max_length=300)
+    summary: str | None = Field(default=None, max_length=3_000)
+    key_points: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        default_factory=list,
+        max_length=10,
+    )
+
+
+class QuestionConversationMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=1_000)
+
+    @field_validator("content")
+    @classmethod
+    def message_must_contain_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Conversation messages must contain non-whitespace text")
+        return value.strip()
+
+
 class AnswerQuestionRequest(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
@@ -46,6 +68,15 @@ class AnswerQuestionRequest(BaseModel):
                     "transcript": "The speaker explains that solar panels convert sunlight into electricity.",
                     "question": "How do solar panels make electricity?",
                     "language": "en",
+                    "video_context": {
+                        "title": "How Solar Panels Work",
+                        "summary": "The video explains how photovoltaic cells produce electricity.",
+                        "key_points": ["Photovoltaic cells convert sunlight into electrical current."],
+                    },
+                    "conversation": [
+                        {"role": "user", "content": "What does the speaker say about solar panels?"},
+                        {"role": "assistant", "content": "The speaker says they convert sunlight into electricity."},
+                    ],
                 }
             ]
         }
@@ -62,6 +93,8 @@ class AnswerQuestionRequest(BaseModel):
         description="Question to answer using only the supplied transcript.",
     )
     language: str = Field(default="en", min_length=2, max_length=35)
+    video_context: AnswerQuestionContext | None = None
+    conversation: list[QuestionConversationMessage] = Field(default_factory=list, max_length=20)
 
     @field_validator("transcript")
     @classmethod

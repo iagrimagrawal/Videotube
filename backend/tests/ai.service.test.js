@@ -227,12 +227,23 @@ test("posts saved transcript, question, and language to FastAPI without download
     question: "What did the speaker say?",
     language: "fr",
   };
+  const videoContext = {
+    title: "Saved title",
+    summary: "Saved summary",
+    key_points: ["Saved point"],
+  };
+  const conversation = [
+    { role: "user", content: "Previous question?" },
+    { role: "assistant", content: "Previous answer." },
+  ];
   const result = await answerTranscriptQuestion(
     value.transcript,
     value.question,
     value.language,
     {
       env: config,
+      videoContext,
+      conversation,
       fetchImpl: async (url, options) => {
         call = { url, options };
         return Response.json({ success: true, data: { answer: "Réponse", language: "fr" } });
@@ -244,7 +255,11 @@ test("posts saved transcript, question, and language to FastAPI without download
   assert.equal(call.options.method, "POST");
   assert.equal(call.options.headers["content-type"], "application/json");
   assert.equal(call.options.headers["X-AI-Service-Token"], config.AI_SERVICE_TOKEN);
-  assert.deepEqual(JSON.parse(call.options.body), value);
+  assert.deepEqual(JSON.parse(call.options.body), {
+    ...value,
+    video_context: videoContext,
+    conversation,
+  });
   assert.equal(call.options.signal.aborted, false);
 });
 

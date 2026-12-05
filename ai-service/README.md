@@ -56,10 +56,10 @@ Configuration variables in `.env`:
 From `ai-service/` with the virtual environment active:
 
 ```powershell
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8001
 ```
 
-The API docs are at <http://127.0.0.1:8000/docs>. The health endpoint is `GET /health` and does not initialize the speech model.
+FastAPI runs at <http://127.0.0.1:8001>, and its Swagger docs are at <http://127.0.0.1:8001/docs>. The Express backend remains at <http://127.0.0.1:8000>; configure its `AI_SERVICE_URL` as `http://127.0.0.1:8001`. The health endpoint is `GET /health` and does not initialize the speech model.
 
 ## API
 
@@ -74,7 +74,7 @@ Send one video as multipart form field `file`. Supported extensions are MP4, MOV
 Example PowerShell request:
 
 ```powershell
-Invoke-RestMethod -Uri http://127.0.0.1:8000/api/v1/transcribe `
+Invoke-RestMethod -Uri http://127.0.0.1:8001/api/v1/transcribe `
   -Method Post `
   -Form @{ file = Get-Item .\sample.mp4 }
 ```
@@ -105,10 +105,10 @@ Example:
 
 ```powershell
 $body = @{ transcript = 'Solar panels convert sunlight into electricity.'; language = 'en'; summary_length = 'medium' } | ConvertTo-Json
-Invoke-RestMethod -Uri http://127.0.0.1:8000/api/v1/summarize -Method Post -ContentType 'application/json' -Body $body
+Invoke-RestMethod -Uri http://127.0.0.1:8001/api/v1/summarize -Method Post -ContentType 'application/json' -Body $body
 ```
 
-The endpoint's request and response schemas, examples, and error codes are available in Swagger at <http://127.0.0.1:8000/docs>.
+The endpoint's request and response schemas, examples, and error codes are available in Swagger at <http://127.0.0.1:8001/docs>.
 
 ### `POST /api/v1/analyze-video`
 
@@ -117,13 +117,13 @@ Runs the existing upload validation, FFmpeg audio extraction, Faster-Whisper tra
 Example PowerShell request:
 
 ```powershell
-curl.exe -X POST http://127.0.0.1:8000/api/v1/analyze-video `
+curl.exe -X POST http://127.0.0.1:8001/api/v1/analyze-video `
   -F "file=@D:\Videos\sample.mp4;type=video/mp4" `
   -F "summary_length=medium" `
   -F "language=en"
 ```
 
-The endpoint and multipart form fields are documented in Swagger at <http://127.0.0.1:8000/docs>.
+The endpoint and multipart form fields are documented in Swagger at <http://127.0.0.1:8001/docs>.
 
 ## Model behavior
 

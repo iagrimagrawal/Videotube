@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import ReactPlayer from 'react-player'
 import {
@@ -25,9 +25,12 @@ import {
   FaVolumeUp,
 } from 'react-icons/fa'
 import Navbar from '../components/Navbar'
+import VideoCard from '../components/VideoCard'
 import { useAuth } from '../hooks/useAuth'
 import apiClient from '../lib/api'
 import { formatTimeAgo } from '../lib/time'
+import { fetchVideoRecommendations, normalizeRecommendationResponse } from '../lib/videoRecommendations'
+import { videoQuestionConversationReducer } from '../lib/videoQuestionConversation'
 import './Watch.css'
 
 const sampleVideoUrl =
@@ -352,6 +355,11 @@ export default function Watch() {
   const [isLoadingPlaylist, setIsLoadingPlaylist] = useState(false)
   const [playlistError, setPlaylistError] = useState('')
   const [isPlaylistCollapsed, setIsPlaylistCollapsed] = useState(false)
+  const [recommendationVideos, setRecommendationVideos] = useState([])
+  const [recommendationVideoId, setRecommendationVideoId] = useState(null)
+  const [isLoadingRecommendations, setIsLoadingRecommendations] = useState(false)
+  const [recommendationsError, setRecommendationsError] = useState('')
+  const [recommendationsRetry, setRecommendationsRetry] = useState(0)
   const [openVideoMenuId, setOpenVideoMenuId] = useState('')
   const [comments, setComments] = useState([])
   const [commentCount, setCommentCount] = useState(0)
@@ -373,7 +381,10 @@ export default function Watch() {
   const [canRetryAnalysisFetch, setCanRetryAnalysisFetch] = useState(false)
   const [isTranscriptExpanded, setIsTranscriptExpanded] = useState(false)
   const [questionDraft, setQuestionDraft] = useState('')
-  const [questionExchange, setQuestionExchange] = useState(null)
+  const [questionConversation, dispatchQuestionConversation] = useReducer(
+    videoQuestionConversationReducer,
+    { videoId: id, exchanges: [] }
+  )
   const [isAskingQuestion, setIsAskingQuestion] = useState(false)
   const [questionError, setQuestionError] = useState('')
 
@@ -387,6 +398,13 @@ export default function Watch() {
     return hasCurrentVideo ? mockPlaylist : [video, ...mockPlaylist]
   }, [activeListId, playlistVideos, video])
   const currentIndex = video ? playlist.findIndex((item) => item._id === video._id) : -1
+  const isMockVideo = Boolean(video && mockPlaylist.some((item) => item._id === video._id))
+  const upNextVideos = isMockVideo
+    ? playlist.filter((item) => item._id !== video?._id).slice(0, 6)
+    : recommendationVideoId === id
+      ? recommendationVideos.filter((item) => item._id !== id)
+      : []
+  const relatedVideos = upNextVideos
   const progress = duration > 0 ? Math.min((playedSeconds / duration) * 100, 100) : 0
   const canUseLiveStats = isObjectId(video?._id)
   const activeShareVideo = shareTargetVideo || video
@@ -403,8 +421,10 @@ export default function Watch() {
     typeof analysis?.transcript === 'string' && analysis.transcript.trim()
   )
   const currentAnalysis = analysisVideoId === video?._id && video?._id === id ? analysis : null
-  const currentQuestionExchange = questionExchange?.videoId === id ? questionExchange : null
-  const isQuestionPendingForCurrentVideo = isAskingQuestion && currentQuestionExchange !== null
+  const currentQuestionExchanges = questionConversation.videoId === id
+    ? questionConversation.exchanges
+    : []
+  const isQuestionPendingForCurrentVideo = currentQuestionExchanges.some((exchange) => exchange.pending)
 
   const getQuestionErrorMessage = useCallback((error) => {
     const status = error?.response?.status
@@ -421,7 +441,7 @@ export default function Watch() {
   useEffect(() => {
     questionRequestRef.current += 1
     setQuestionDraft('')
-    setQuestionExchange(null)
+    dispatchQuestionConversation({ type: 'video-changed', videoId: id })
     setQuestionError('')
     setIsAskingQuestion(false)
 
@@ -437,8 +457,19 @@ export default function Watch() {
 
     const videoId = video._id
     const requestId = ++questionRequestRef.current
+    const conversation = currentQuestionExchanges
+      .filter((exchange) => exchange.answer && !exchange.pending)
+      .slice(-5)
+      .flatMap((exchange) => [
+        { role: 'user', content: exchange.question },
+        { role: 'assistant', content: exchange.answer },
+      ])
     setQuestionError('')
-    setQuestionExchange({ videoId, question, answer: '' })
+    dispatchQuestionConversation({
+      type: 'add',
+      videoId,
+      exchange: { requestId, videoId, question, answer: '', pending: true },
+    })
     setIsAskingQuestion(true)
 
     const isCurrentRequest = () => (
@@ -446,18 +477,32 @@ export default function Watch() {
     )
 
     try {
-      const response = await apiClient.post(`/ai/${videoId}/ask`, { question }, { timeout: AI_REQUEST_TIMEOUT_MS })
+      const response = await apiClient.post(
+        `/ai/${videoId}/ask`,
+        { question, conversation },
+        { timeout: AI_REQUEST_TIMEOUT_MS }
+      )
       if (!isCurrentRequest()) return
-      setQuestionExchange({
+      dispatchQuestionConversation({
+        type: 'update',
         videoId,
-        question,
-        answer: response.data?.data?.answer || '',
-        language: response.data?.data?.language || '',
+        requestId,
+        changes: {
+          answer: response.data?.data?.answer || '',
+          language: response.data?.data?.language || '',
+          pending: false,
+        },
       })
       setQuestionDraft('')
     } catch (error) {
       if (!isCurrentRequest()) return
       setQuestionError(getQuestionErrorMessage(error))
+      dispatchQuestionConversation({
+        type: 'update',
+        videoId,
+        requestId,
+        changes: { pending: false },
+      })
     } finally {
       if (isCurrentRequest()) setIsAskingQuestion(false)
     }
@@ -594,6 +639,71 @@ export default function Watch() {
       analysisRequestRef.current += 1
     }
   }, [getAnalysisErrorMessage, id, isLoadingVideo, video?._id])
+
+  useEffect(() => {
+    let isCurrent = true
+    setRecommendationVideos([])
+    setRecommendationVideoId(null)
+    setRecommendationsError('')
+
+    if (
+      isLoadingVideo || !video || video._id !== id || !isObjectId(video._id)
+    ) {
+      setIsLoadingRecommendations(false)
+      return () => { isCurrent = false }
+    }
+
+    setIsLoadingRecommendations(true)
+    const requestedVideoId = video._id
+    const fetchRecommendations = async () => {
+      let candidates = []
+      let recommendationError = null
+      try {
+        candidates = await fetchVideoRecommendations(apiClient, {
+          videoId: requestedVideoId,
+          limit: 8,
+          isCurrent: () => isCurrent,
+        })
+        if (candidates === null || !isCurrent) return
+      } catch (error) {
+        if (!isCurrent) return
+        recommendationError = error
+        // Fall back to the published video list below if personalized results fail.
+      }
+
+      if (!isCurrent) return
+
+      if (candidates.length === 0) {
+        try {
+          const response = await apiClient.get('/videos', {
+            params: { limit: 10, sortBy: 'createdAt', sortType: 'desc' },
+          })
+          if (!isCurrent) return
+          const data = response.data?.data
+          const source = Array.isArray(data) ? data : data?.videos || data?.docs || []
+          candidates = normalizeRecommendationResponse({ data: { data: source } }, requestedVideoId).slice(0, 8)
+        } catch (error) {
+          if (!isCurrent) return
+          const status = error.response?.status || recommendationError?.response?.status
+          setRecommendationsError(
+            status === 401
+              ? 'Sign in to see more videos.'
+              : status === 403
+                ? 'You do not have permission to view related videos.'
+                : 'Related videos could not be loaded right now.'
+          )
+        }
+      }
+
+      if (!isCurrent) return
+      setRecommendationVideos(candidates)
+      setRecommendationVideoId(requestedVideoId)
+      setIsLoadingRecommendations(false)
+    }
+
+    fetchRecommendations()
+    return () => { isCurrent = false }
+  }, [id, isLoadingVideo, recommendationsRetry, video?._id])
 
   const analyzeCurrentVideo = async () => {
     if (!video || video._id !== id || !isObjectId(video._id) || !interactionStats.isOwner || isAnalysisLoading) return
@@ -867,6 +977,16 @@ export default function Watch() {
       const randomVideo = await getRandomVideoAfterPlaylist()
       if (randomVideo) {
         goToVideo(randomVideo, false)
+      } else {
+        setPlaying(false)
+      }
+      return
+    }
+
+    if (!hasPlaylistContext && !isMockVideo) {
+      const nextRecommendation = upNextVideos[0]
+      if (nextRecommendation) {
+        goToVideo(nextRecommendation, false)
       } else {
         setPlaying(false)
       }
@@ -1802,13 +1922,13 @@ export default function Watch() {
 
                 {questionError && <p className="ai-question-error" role="alert">{questionError}</p>}
 
-                {currentQuestionExchange && (
-                  <div className="ai-question-exchange" aria-live="polite">
+                {currentQuestionExchanges.map((currentQuestionExchange) => (
+                  <div className="ai-question-exchange" key={currentQuestionExchange.requestId} aria-live="polite">
                     <div className="ai-question-message">
                       <span className="ai-question-message-label">You asked</span>
                       <p>{currentQuestionExchange.question}</p>
                     </div>
-                    {isQuestionPendingForCurrentVideo ? (
+                    {currentQuestionExchange.pending ? (
                       <p className="ai-question-pending" role="status">Finding an answer in the transcript…</p>
                     ) : currentQuestionExchange.answer ? (
                       <div className="ai-answer-message">
@@ -1818,7 +1938,7 @@ export default function Watch() {
                       </div>
                     ) : null}
                   </div>
-                )}
+                ))}
               </section>
             )}
 
@@ -2087,10 +2207,10 @@ export default function Watch() {
             )
           )}
 
-          {!hasPlaylistContext && (
-            <>
-              <div className="up-next-heading">
-                <h2>Up next</h2>
+          <section className="related-videos-section" aria-labelledby="related-videos-title">
+            <div className="up-next-heading">
+              <h2 id="related-videos-title">Related Videos</h2>
+              {!hasPlaylistContext && (
                 <button
                   type="button"
                   className={`up-next-autoplay ${autoplay ? 'active' : ''}`}
@@ -2101,57 +2221,54 @@ export default function Watch() {
                   <span>Autoplay</span>
                   <i />
                 </button>
-              </div>
+              )}
+            </div>
 
-              <div className="up-next-list">
-                {playlist
-                  .filter((item) => item._id !== video._id)
-                  .slice(0, 6)
-                  .map((item) => (
-                    <article key={item._id} className="up-next-card">
-                      <button type="button" className="up-next-main" onClick={() => goToVideo(item, false)}>
-                        <span className="up-next-thumb">
-                          <img src={item.thumbnail} alt="" />
-                          <span>{formatTime(item.duration)}</span>
-                        </span>
-                        <span className="up-next-copy">
-                          <strong>{item.title}</strong>
-                          <span>{item.owner.username}</span>
-                          <span>{formatViews(item.views)} views</span>
-                        </span>
-                      </button>
+            <div className="watch-related-grid">
+              {isLoadingRecommendations && !isMockVideo ? (
+                <div className="up-next-state" role="status">Loading related videos...</div>
+              ) : recommendationsError && !isMockVideo ? (
+                <div className="up-next-state up-next-state-error" role="alert">
+                  <span>{recommendationsError}</span>
+                  <button type="button" onClick={() => setRecommendationsRetry((value) => value + 1)}>
+                    Retry
+                  </button>
+                </div>
+              ) : relatedVideos.length === 0 ? (
+                <div className="up-next-state">No related videos available right now.</div>
+              ) : relatedVideos.map((item) => (
+                <div className="watch-related-card" key={item._id}>
+                  <VideoCard video={item} />
+                  <div className="video-list-menu-wrap" onClick={(event) => event.stopPropagation()}>
+                    <button
+                      type="button"
+                      className="video-list-more"
+                      aria-label={`${item.title} actions`}
+                      aria-expanded={openVideoMenuId === item._id}
+                      onClick={() =>
+                        setOpenVideoMenuId((currentId) => (currentId === item._id ? '' : item._id))
+                      }
+                    >
+                      <FaEllipsisV />
+                    </button>
 
-                      <div className="video-list-menu-wrap" onClick={(event) => event.stopPropagation()}>
-                        <button
-                          type="button"
-                          className="video-list-more"
-                          aria-label={`${item.title} actions`}
-                          aria-expanded={openVideoMenuId === item._id}
-                          onClick={() =>
-                            setOpenVideoMenuId((currentId) => (currentId === item._id ? '' : item._id))
-                          }
-                        >
-                          <FaEllipsisV />
+                    {openVideoMenuId === item._id && (
+                      <div className="video-list-menu">
+                        <button type="button" onClick={() => openSaveDialog(item)}>
+                          <FaBookmark />
+                          <span>Save to playlist</span>
                         </button>
-
-                        {openVideoMenuId === item._id && (
-                          <div className="video-list-menu">
-                            <button type="button" onClick={() => openSaveDialog(item)}>
-                              <FaBookmark />
-                              <span>Save to playlist</span>
-                            </button>
-                            <button type="button" onClick={() => openShareDialog(item)}>
-                              <FaShare />
-                              <span>Share</span>
-                            </button>
-                          </div>
-                        )}
+                        <button type="button" onClick={() => openShareDialog(item)}>
+                          <FaShare />
+                          <span>Share</span>
+                        </button>
                       </div>
-                    </article>
-                  ))}
-              </div>
-            </>
-          )}
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
         </aside>
       </main>
 

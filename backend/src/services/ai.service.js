@@ -356,6 +356,8 @@ export async function analyzeVideo(videoURL, {
 export async function answerTranscriptQuestion(transcript, question, language = "en", {
   env = process.env,
   fetchImpl = globalThis.fetch,
+  videoContext = {},
+  conversation = [],
 } = {}) {
   const normalizedQuestion = typeof question === "string" ? question.trim() : "";
   if (!normalizedQuestion || Array.from(normalizedQuestion).length > 1_000) {
@@ -364,6 +366,26 @@ export async function answerTranscriptQuestion(transcript, question, language = 
   if (typeof transcript !== "string" || !transcript.trim()) {
     throw new AIServiceError("A saved transcript is required", 404);
   }
+
+  const normalizedVideoContext = {
+    title: typeof videoContext?.title === "string" ? videoContext.title.slice(0, 300) : "",
+    summary: typeof videoContext?.summary === "string" ? videoContext.summary.slice(0, 3_000) : "",
+    key_points: Array.isArray(videoContext?.key_points)
+      ? videoContext.key_points
+        .filter((point) => typeof point === "string" && point.trim())
+        .slice(0, 10)
+        .map((point) => point.trim().slice(0, 500))
+      : [],
+  };
+  const normalizedConversation = Array.isArray(conversation)
+    ? conversation
+      .filter((message) => (
+        (message?.role === "user" || message?.role === "assistant") &&
+        typeof message.content === "string" && message.content.trim()
+      ))
+      .slice(-10)
+      .map((message) => ({ role: message.role, content: message.content.trim().slice(0, 1_000) }))
+    : [];
 
   const config = getConfiguration(env);
   const timeoutSignal = AbortSignal.timeout(config.requestTimeoutMs);
@@ -375,7 +397,13 @@ export async function answerTranscriptQuestion(transcript, question, language = 
         "content-type": "application/json",
         "X-AI-Service-Token": config.serviceToken,
       },
-      body: JSON.stringify({ transcript, question: normalizedQuestion, language }),
+      body: JSON.stringify({
+        transcript,
+        question: normalizedQuestion,
+        language,
+        video_context: normalizedVideoContext,
+        conversation: normalizedConversation,
+      }),
       redirect: "error",
       signal: timeoutSignal,
     });

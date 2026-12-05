@@ -5,7 +5,7 @@ import './VideoCard.css'
 
 export default function VideoCard({ video }) {
   const navigate = useNavigate()
-  const [imageError, setImageError] = useState(false)
+  const [imageError, setImageError] = useState(!video?.thumbnail)
 
   const formatViews = (views) => {
     if (!views) return '0'
@@ -49,7 +49,7 @@ export default function VideoCard({ video }) {
         ) : (
           <div className="video-thumbnail-placeholder">
             <svg viewBox="0 0 24 24" fill="currentColor">
-              <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
+              <path d="M8 5v14l11-7z" />
             </svg>
           </div>
         )}

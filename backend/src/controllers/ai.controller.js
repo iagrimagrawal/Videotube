@@ -22,6 +22,21 @@ const validateVideoId = (videoId) => {
   }
 };
 
+const validateQuestionConversation = (value) => {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 20) {
+    throw new ApiError(400, "conversation must contain no more than 20 messages");
+  }
+
+  return value.map((message) => {
+    const content = typeof message?.content === "string" ? message.content.trim() : "";
+    if (!new Set(["user", "assistant"]).has(message?.role) || !content || Array.from(content).length > 1_000) {
+      throw new ApiError(400, "conversation messages must have a valid role and contain 1 to 1000 characters");
+    }
+    return { role: message.role, content };
+  });
+};
+
 const publicAnalysis = (analysis) => {
   if (!analysis || (!analysis.status && !analysis.leaseToken && !analysis.leaseExpiresAt)) return analysis;
   const result = typeof analysis.toObject === "function" ? analysis.toObject() : { ...analysis };
@@ -182,6 +197,7 @@ export function createAIController({
     if (Array.from(question).length > 1_000) {
       throw new ApiError(400, "Question must not exceed 1000 characters");
     }
+    const conversation = validateQuestionConversation(req.body?.conversation);
 
     const video = await VideoModel.findById(videoId).select("owner isPublished");
     if (!video) throw new ApiError(404, "Video not found");
@@ -202,6 +218,14 @@ export function createAIController({
         analysis.transcript,
         question,
         analysis.language || "en",
+        {
+          videoContext: {
+            title: analysis.title || "",
+            summary: analysis.summary || "",
+            key_points: Array.isArray(analysis.key_points) ? analysis.key_points : [],
+          },
+          conversation,
+        },
       );
       return res.status(200).json(new ApiResponse(200, answer, "Video question answered successfully"));
     } catch (error) {

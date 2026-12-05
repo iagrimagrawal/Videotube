@@ -53,7 +53,7 @@ def test_protected_ai_routes_accept_configured_token(monkeypatch):
     monkeypatch.setattr(summarization, "summarize_transcript", lambda *_args: {
         "title": "Title", "summary": "Summary", "key_points": ["Point"], "language": "en",
     })
-    monkeypatch.setattr(answer_question, "answer_transcript_question", lambda *_args: {
+    monkeypatch.setattr(answer_question, "answer_transcript_question", lambda *_args, **_kwargs: {
         "answer": "Transcript answer.", "language": "en",
     })
 
