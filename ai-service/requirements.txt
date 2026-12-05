@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+python-multipart
+faster-whisper
+# faster-whisper 1.2.1 passes metadata_errors to av.open(); PyAV 19 removed it.
+av>=11,<19
+pydantic-settings
+python-dotenv
+openai>=1.0.0
+pytest
+httpx

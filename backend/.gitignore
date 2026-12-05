@@ -121,3 +121,7 @@ dist
 .pnp.*
 
 # End of https://mrkandreev.name/snippets/gitignore-generator/#Node
+
+# The backend test suite is run by npm test and is part of the source tree.
+!tests/
+!tests/**

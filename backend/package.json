@@ -13,7 +13,8 @@
   "scripts": {
     "build": "node --check src/index.js",
     "dev": "nodemon --delay 5 src/index.js",
-    "start": "node src/index.js"
+    "start": "node src/index.js",
+    "test": "node --test tests/ai.controller.test.js tests/ai.service.test.js tests/recommendation.controller.test.js tests/recommendation.service.test.js tests/video-deletion.test.js"
   },
   "engines": {
     "node": ">=20.19.0"

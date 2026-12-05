@@ -45,7 +45,7 @@
   justify-content: center;
   width: 100%;
   height: 100%;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: linear-gradient(135deg, #334155 0%, #475569 100%);
   color: #fff;
   font-size: 2rem;
 }
@@ -53,6 +53,13 @@
 .video-thumbnail-placeholder svg {
   width: 60px;
   height: 60px;
+  margin-left: 4px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .video-thumbnail-placeholder {
+    background: linear-gradient(135deg, #30343a 0%, #202327 100%);
+  }
 }
 
 /* Overlay on Hover */

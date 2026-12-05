@@ -10,6 +10,12 @@ import { VideoLike } from "../models/videoLike.model.js"
 import { CommentLike } from "../models/CommentLike.model.js"
 import { Playlist } from "../models/playlist.model.js"
 import { Subscription } from "../models/subscription.model.js"
+import { VideoAnalysis } from "../models/videoAnalysis.model.js"
+
+export const deleteVideoAfterPrimaryRemoval = async (video, removeAnalysis, cleanupRelatedRecords) => {
+    await video.deleteOne();
+    await Promise.all([removeAnalysis(), cleanupRelatedRecords()]);
+};
 
 const getVideoInteractionStats = async (video, userId) => {
     const ownerId = video.owner?._id || video.owner;
@@ -295,9 +301,10 @@ const deleteVideo = asyncHandler(async (req, res) => {
 
     const commentIds = await Comment.find({ video: videoId }).distinct("_id");
 
-    await Promise.all([
-        video.deleteOne(),
-
+    await deleteVideoAfterPrimaryRemoval(
+        video,
+        () => VideoAnalysis.deleteOne({ video: videoId }),
+        () => Promise.all([
         User.collection.updateMany(
         {watchHistory: videoId},
         {$pull:{watchHistory:videoId}}
@@ -320,8 +327,8 @@ const deleteVideo = asyncHandler(async (req, res) => {
         }),
 
         Comment.deleteMany({ video: videoId })
-
-    ]);
+        ])
+    );
 
     await Promise.all([
         video.videoFilePublicId && deleteFromCloudinary(video.videoFilePublicId),
