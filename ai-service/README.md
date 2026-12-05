@@ -33,7 +33,7 @@ Set `FFMPEG_BINARY` in `.env` to the full path to `ffmpeg.exe` if it is not on `
 
 Transcript summarization uses Groq through the OpenAI Python SDK. Set `LLM_PROVIDER=groq` and `GROQ_API_KEY`; `GROQ_BASE_URL` defaults to `https://api.groq.com/openai/v1`, `GROQ_MODEL` defaults to `openai/gpt-oss-20b`, and `GROQ_TIMEOUT_SECONDS` defaults to 60. Never commit `.env` or share the API key.
 
-Configuration variables in `.env`:
+Configuration variables in `.env` or the Render service environment:
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
@@ -41,17 +41,21 @@ Configuration variables in `.env`:
 | `SERVICE_VERSION` | API version label | `1.0.0` |
 | `MAX_UPLOAD_SIZE_MB` | Maximum transcription upload size | `500` |
 | `ALLOWED_ORIGINS` | Comma-separated CORS origins | `http://localhost:5173` |
+| `AI_SERVICE_TOKEN` | Shared secret required by all internal AI endpoints; use the same value in the Express backend and at least 32 characters | unset; required for protected routes |
 | `WHISPER_MODEL` | Faster-Whisper model | `base` |
 | `WHISPER_DEVICE` | Whisper device | `cpu` |
 | `WHISPER_COMPUTE_TYPE` | Whisper compute precision | `int8` |
 | `FFMPEG_BINARY` | FFmpeg executable or PATH command | `ffmpeg` |
 | `LLM_PROVIDER` | OpenAI-compatible LLM provider | `groq` |
-| `GROQ_API_KEY` | Groq API credential; required for summarization | unset |
+| `GROQ_API_KEY` | Groq API credential; required for summarization and question answering | unset |
 | `GROQ_BASE_URL` | Groq OpenAI-compatible API base URL | `https://api.groq.com/openai/v1` |
 | `GROQ_MODEL` | Chat completion model name | `openai/gpt-oss-20b` |
 | `GROQ_TIMEOUT_SECONDS` | Groq request timeout | `60` |
+| `PORT` | HTTP port injected by Render; the container defaults to `10000` when unset | Render-provided / `10000` |
 
-## Run the server
+`AI_SERVICE_TOKEN` must match the backend's `AI_SERVICE_TOKEN`; configure it as a secret in both services. Set `GROQ_API_KEY` in Render's environment settings for summarization and question answering. Whisper downloads its configured model on the first transcription request. `/health` does not require the token or load Whisper.
+
+## Run locally
 
 From `ai-service/` with the virtual environment active:
 
@@ -60,6 +64,18 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8001
 ```
 
 FastAPI runs at <http://127.0.0.1:8001>, and its Swagger docs are at <http://127.0.0.1:8001/docs>. The Express backend remains at <http://127.0.0.1:8000>; configure its `AI_SERVICE_URL` as `http://127.0.0.1:8001`. The health endpoint is `GET /health` and does not initialize the speech model.
+
+## Deploy on Render with Docker
+
+1. Push the repository to the Git provider connected to Render.
+2. In Render, create a **Web Service** from that repository and select **Docker** as the runtime.
+3. Set the service root directory to `ai-service` so Render builds with `ai-service/Dockerfile` and `ai-service/.dockerignore`.
+4. Add the production environment variables listed above in the Render dashboard. Do not upload or copy `.env`; use a strong shared `AI_SERVICE_TOKEN` and set `GROQ_API_KEY` as a secret.
+5. Deploy. The container binds to `0.0.0.0` using Render's injected `PORT` (with `10000` as its container fallback). Do not set the FastAPI production service to port 8001; that is the local development port.
+6. Verify `https://<your-render-service>.onrender.com/health` and open `https://<your-render-service>.onrender.com/docs`.
+7. Set the Express production environment's `AI_SERVICE_URL` to `https://<your-render-service>.onrender.com` and configure the same `AI_SERVICE_TOKEN` in Express and Render. Keep Express on port 8000 locally; its production port is managed by its own deployment configuration.
+
+The health endpoint is public and does not initialize Whisper. The transcription, summarization, combined analysis, and question-answering endpoints require the `X-AI-Service-Token` header supplied by the Express backend.
 
 ## API
 

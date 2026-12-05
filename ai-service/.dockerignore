@@ -1,0 +1,31 @@
+# Secrets and local configuration
+.env
+.env.*
+
+# Local Python environments and package caches
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*.so
+
+# Test and tooling artifacts
+tests/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Repository and editor files
+.git/
+.gitignore
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local scripts and documentation are not runtime dependencies
+test_groq.py
+README.md
