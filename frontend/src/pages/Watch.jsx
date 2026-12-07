@@ -1,3 +1,4 @@
+import { logSafeError } from '../lib/safeLog'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import ReactPlayer from 'react-player'
@@ -809,7 +810,7 @@ export default function Watch() {
         setHasMoreComments((data.page || 1) < (data.totalPages || 1))
       } catch (error) {
         if (!isMounted) return
-        console.error('Unable to load comments:', error)
+        logSafeError('Unable to load comments:', error)
         setComments([])
         setCommentCount(0)
         setHasMoreComments(false)
@@ -868,7 +869,7 @@ export default function Watch() {
         }
       } catch (error) {
         if (!isMounted) return
-        console.error('Unable to load playlist context:', error)
+        logSafeError('Unable to load playlist context:', error)
         setPlaylistDetails(null)
         setPlaylistVideos([])
         setPlaylistError('Unable to load playlist.')
@@ -965,7 +966,7 @@ export default function Watch() {
         return candidates[Math.floor(Math.random() * candidates.length)]
       }
     } catch (error) {
-      console.error('Unable to load random video:', error)
+      logSafeError('Unable to load random video:', error)
     }
 
     const fallbackVideos = mockPlaylist.filter((item) => item._id !== video?._id)
@@ -1058,7 +1059,7 @@ export default function Watch() {
         likeCount: response.data.data.likeCount,
       }))
     } catch (error) {
-      console.error('Unable to toggle like:', error)
+      logSafeError('Unable to toggle like:', error)
     } finally {
       setIsTogglingLike(false)
     }
@@ -1097,7 +1098,7 @@ export default function Watch() {
         likeCount: response.data.data.likeCount,
       }))
     } catch (error) {
-      console.error('Unable to dislike video:', error)
+      logSafeError('Unable to dislike video:', error)
     } finally {
       setIsTogglingLike(false)
     }
@@ -1116,7 +1117,7 @@ export default function Watch() {
         subscriberCount: response.data.data.subscriberCount,
       }))
     } catch (error) {
-      console.error('Unable to toggle subscription:', error)
+      logSafeError('Unable to toggle subscription:', error)
     } finally {
       setIsTogglingSubscription(false)
     }
@@ -1134,7 +1135,7 @@ export default function Watch() {
       await navigator.clipboard.writeText(shareUrl)
       setHasCopiedShareLink(true)
     } catch (error) {
-      console.error('Unable to copy share link:', error)
+      logSafeError('Unable to copy share link:', error)
     }
   }
 
@@ -1185,7 +1186,7 @@ export default function Watch() {
 
       setSavePlaylists(playlistsWithPreview)
     } catch (error) {
-      console.error('Unable to load playlists:', error)
+      logSafeError('Unable to load playlists:', error)
       setSaveError('Unable to load playlists.')
     } finally {
       setSaveLoading(false)
@@ -1243,7 +1244,7 @@ export default function Watch() {
         )
       )
     } catch (error) {
-      console.error('Unable to update playlist save:', error)
+      logSafeError('Unable to update playlist save:', error)
       setSaveError(error.response?.data?.message || 'Unable to update playlist.')
     } finally {
       setSavingPlaylistId('')
@@ -1295,7 +1296,7 @@ export default function Watch() {
       setNewPlaylistName('')
       setNewPlaylistDescription('')
     } catch (error) {
-      console.error('Unable to create playlist:', error)
+      logSafeError('Unable to create playlist:', error)
       setSaveError(error.response?.data?.message || 'Unable to create playlist.')
     } finally {
       setCreatingPlaylist(false)
@@ -1320,7 +1321,7 @@ export default function Watch() {
       setCommentsPage(data.page || nextPage)
       setHasMoreComments((data.page || nextPage) < (data.totalPages || nextPage))
     } catch (error) {
-      console.error('Unable to load more comments:', error)
+      logSafeError('Unable to load more comments:', error)
       setCommentError(error.response?.data?.message || 'Unable to load more comments.')
     } finally {
       setIsLoadingComments(false)
@@ -1368,7 +1369,7 @@ export default function Watch() {
       setCommentDraft('')
       setIsCommentFocused(false)
     } catch (error) {
-      console.error('Unable to add comment:', error)
+      logSafeError('Unable to add comment:', error)
       setCommentError(error.response?.data?.message || 'Unable to add comment.')
     } finally {
       setIsSubmittingComment(false)
@@ -1418,7 +1419,7 @@ export default function Watch() {
       )
       cancelEditingComment()
     } catch (error) {
-      console.error('Unable to update comment:', error)
+      logSafeError('Unable to update comment:', error)
       setCommentError(error.response?.data?.message || 'Unable to update comment.')
     } finally {
       setPendingCommentActionId('')
@@ -1442,7 +1443,7 @@ export default function Watch() {
       setComments((currentComments) => currentComments.filter((comment) => comment._id !== commentId))
       setCommentCount((currentCount) => Math.max(0, currentCount - 1))
     } catch (error) {
-      console.error('Unable to delete comment:', error)
+      logSafeError('Unable to delete comment:', error)
       setCommentError(error.response?.data?.message || 'Unable to delete comment.')
     } finally {
       setPendingCommentActionId('')
@@ -1489,7 +1490,7 @@ export default function Watch() {
         )
       )
     } catch (error) {
-      console.error('Unable to toggle comment like:', error)
+      logSafeError('Unable to toggle comment like:', error)
       setComments(previousComments)
       setCommentError(error.response?.data?.message || 'Unable to update comment like.')
     } finally {
@@ -1542,7 +1543,7 @@ export default function Watch() {
         )
       )
     } catch (error) {
-      console.error('Unable to dislike comment:', error)
+      logSafeError('Unable to dislike comment:', error)
       setComments(previousComments)
       setCommentError(error.response?.data?.message || 'Unable to update comment dislike.')
     } finally {

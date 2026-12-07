@@ -1,19 +1,24 @@
+import mongoose from "mongoose";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
 const healthcheck = asyncHandler(async (req, res) => {
+    const isDatabaseConnected = mongoose.connection.readyState === 1;
+    const statusCode = isDatabaseConnected ? 200 : 503;
+
     return res
-        .status(200)
+        .status(statusCode)
         .json(
             new ApiResponse(
-                200,
+                statusCode,
                 {
-                    status: "healthy",
+                    status: isDatabaseConnected ? "healthy" : "unhealthy",
+                    database: isDatabaseConnected ? "connected" : "unavailable",
                     uptime: process.uptime(),
                     timestamp: new Date().toISOString(),
                     environment: process.env.NODE_ENV || "development"
                 },
-                "Healthcheck passed"
+                isDatabaseConnected ? "Healthcheck passed" : "MongoDB is unavailable"
             )
         );
 })

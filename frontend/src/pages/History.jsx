@@ -1,3 +1,4 @@
+import { logSafeError } from '../lib/safeLog'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -125,7 +126,7 @@ export default function History() {
       setHistory(normalizeHistory(response.data.data?.watchHistory || []))
       setActionError('')
     } catch (historyError) {
-      console.error('Error fetching watch history:', historyError)
+      logSafeError('Error fetching watch history:', historyError)
       setError('Unable to load watch history right now.')
     } finally {
       setIsLoading(false)
@@ -159,7 +160,7 @@ export default function History() {
       await navigator.clipboard.writeText(getShareUrl(shareVideo._id))
       setHasCopiedShareLink(true)
     } catch (copyError) {
-      console.error('Unable to copy share link:', copyError)
+      logSafeError('Unable to copy share link:', copyError)
     }
   }
 
@@ -210,7 +211,7 @@ export default function History() {
 
       setSavePlaylists(playlistsWithPreview)
     } catch (savePlaylistError) {
-      console.error('Unable to load playlists:', savePlaylistError)
+      logSafeError('Unable to load playlists:', savePlaylistError)
       setSaveError('Unable to load playlists.')
     } finally {
       setSaveLoading(false)
@@ -273,7 +274,7 @@ export default function History() {
         )
       )
     } catch (savePlaylistError) {
-      console.error('Unable to update playlist save:', savePlaylistError)
+      logSafeError('Unable to update playlist save:', savePlaylistError)
       setSaveError(savePlaylistError.response?.data?.message || 'Unable to update playlist.')
     } finally {
       setSavingPlaylistId('')
@@ -322,7 +323,7 @@ export default function History() {
       setNewPlaylistName('')
       setNewPlaylistDescription('')
     } catch (createPlaylistError) {
-      console.error('Unable to create playlist:', createPlaylistError)
+      logSafeError('Unable to create playlist:', createPlaylistError)
       setSaveError(createPlaylistError.response?.data?.message || 'Unable to create playlist.')
     } finally {
       setCreatingPlaylist(false)
@@ -338,7 +339,7 @@ export default function History() {
       await apiClient.delete(`/users/history/${videoId}`)
       setHistory((currentHistory) => currentHistory.filter((video) => video._id !== videoId))
     } catch (removeError) {
-      console.error('Unable to remove video from watch history:', removeError)
+      logSafeError('Unable to remove video from watch history:', removeError)
       setActionError(removeError.response?.data?.message || 'Unable to remove video from history.')
     } finally {
       setRemovingVideoId('')
@@ -356,7 +357,7 @@ export default function History() {
       setHistory([])
       setShowClearConfirm(false)
     } catch (clearError) {
-      console.error('Unable to clear watch history:', clearError)
+      logSafeError('Unable to clear watch history:', clearError)
       setActionError(clearError.response?.data?.message || 'Unable to clear watch history.')
     } finally {
       setIsClearingHistory(false)

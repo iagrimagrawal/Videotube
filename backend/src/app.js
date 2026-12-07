@@ -33,6 +33,7 @@ import dashboardRouter from './routes/dashboard.route.js'
 import healthcheckRouter from './routes/healthcheck.route.js'
 import aiRouter from './routes/ai.route.js'
 import recommendationRouter from './routes/recommendation.route.js'
+import { globalErrorHandler, notFoundHandler } from './middlewares/error.middleware.js'
 
 // routes declaration
 app.get("/", (req, res) => {
@@ -57,8 +58,8 @@ app.use("/api/v1/dashboard",dashboardRouter);
 app.use("/api/v1/ai", aiRouter);
 app.use("/api/v1/recommendations", recommendationRouter);
 
-// global error handler
-// import {globalErrorHandler} from "./middlewares/error.middleware.js"
-// app.use(globalErrorHandler)
+// Normalize unknown paths and errors after every route has had a chance to handle them.
+app.use(notFoundHandler)
+app.use(globalErrorHandler)
 
 export {app}

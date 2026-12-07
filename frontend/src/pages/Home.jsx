@@ -1,3 +1,4 @@
+import { logSafeError } from '../lib/safeLog'
 import { useState, useEffect } from 'react'
 import Navbar from '../components/Navbar'
 import Sidebar from '../components/Sidebar'
@@ -94,7 +95,7 @@ export default function Home() {
 
       setVideos(uploadedVideos)
     } catch (err) {
-      console.error('Error fetching videos:', err)
+      logSafeError('Error fetching videos:', err)
       setVideos([])
       setError(
         err.code === 'ERR_NETWORK'

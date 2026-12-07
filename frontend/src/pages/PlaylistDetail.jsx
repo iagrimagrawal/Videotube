@@ -1,3 +1,4 @@
+import { logSafeError } from '../lib/safeLog'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
@@ -112,7 +113,7 @@ export default function PlaylistDetail() {
       setVideos(videosResponse.status === 'fulfilled' ? getVideos(videosResponse.value.data.data) : [])
       setActionError('')
     } catch (playlistError) {
-      console.error('Unable to load playlist:', playlistError)
+      logSafeError('Unable to load playlist:', playlistError)
       setError(playlistError.response?.data?.message || 'Unable to load this playlist.')
     } finally {
       setIsLoading(false)
@@ -172,7 +173,7 @@ export default function PlaylistDetail() {
       await navigator.clipboard.writeText(shareTarget.url)
       setHasCopiedShareLink(true)
     } catch (copyError) {
-      console.error('Unable to copy share link:', copyError)
+      logSafeError('Unable to copy share link:', copyError)
     }
   }
 
@@ -195,7 +196,7 @@ export default function PlaylistDetail() {
           : currentPlaylist
       )
     } catch (removeError) {
-      console.error('Unable to remove video from playlist:', removeError)
+      logSafeError('Unable to remove video from playlist:', removeError)
       setActionError(removeError.response?.data?.message || 'Unable to remove video from playlist.')
     } finally {
       setRemovingVideoId('')
@@ -227,7 +228,7 @@ export default function PlaylistDetail() {
       }))
       setIsEditOpen(false)
     } catch (updateError) {
-      console.error('Unable to update playlist:', updateError)
+      logSafeError('Unable to update playlist:', updateError)
       setEditError(updateError.response?.data?.message || 'Unable to update playlist.')
     } finally {
       setIsSavingPlaylist(false)
@@ -250,7 +251,7 @@ export default function PlaylistDetail() {
       await apiClient.delete(`/playlist/${playlistId}`)
       navigate('/playlists')
     } catch (removeError) {
-      console.error('Unable to delete playlist:', removeError)
+      logSafeError('Unable to delete playlist:', removeError)
       setDeleteError(removeError.response?.data?.message || 'Unable to delete playlist.')
       setIsDeletingPlaylist(false)
     }

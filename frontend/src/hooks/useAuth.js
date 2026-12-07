@@ -1,3 +1,4 @@
+import { logSafeError } from '../lib/safeLog'
 import { useAuthStore } from '../store/authStore'
 import apiClient from '../lib/api'
 
@@ -68,7 +69,7 @@ export const useAuth = () => {
     try {
       await apiClient.post('/users/logout')
     } catch (error) {
-      console.error('Logout error:', error)
+      logSafeError('Logout error:', error)
     } finally {
       logout()
     }

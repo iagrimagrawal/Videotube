@@ -13,7 +13,8 @@ connectDB()
     const port = process.env.PORT || 8000;
 
     app.on("error",(err)=>{
-        console.log("Error in server setup",err);
+        const errorType = err?.name || "UnknownError";
+        console.error(`HTTP server startup failed (${errorType}).`);
         throw err;
     });
     app.listen(port,()=>{
@@ -21,6 +22,7 @@ connectDB()
     });
 })
 .catch((err)=>{
-    console.log("Mongo Db connection failed!!!",err);
+    const errorType = err?.name || "UnknownError";
+    console.error(`MongoDB connection flow failed (${errorType}).`);
     
 }) 

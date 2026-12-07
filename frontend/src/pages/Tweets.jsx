@@ -1,3 +1,4 @@
+import { logSafeError } from '../lib/safeLog'
 import { useEffect, useState } from 'react'
 import { FaThumbsDown, FaThumbsUp } from 'react-icons/fa'
 import Navbar from '../components/Navbar'
@@ -90,7 +91,7 @@ export default function Tweets() {
       const response = await apiClient.get('/tweet')
       setTweets(getTweetList(response.data.data))
     } catch (err) {
-      console.error('Error fetching tweets:', err)
+      logSafeError('Error fetching tweets:', err)
       setTweets(mockTweets)
       setError('Showing sample tweets because the tweet feed could not be loaded.')
     } finally {
@@ -133,7 +134,7 @@ export default function Tweets() {
         likeCount: response.data.data.likeCount,
       }))
     } catch (err) {
-      console.error('Unable to toggle tweet like:', err)
+      logSafeError('Unable to toggle tweet like:', err)
     } finally {
       setTogglingTweetId(null)
     }
@@ -175,7 +176,7 @@ export default function Tweets() {
         likeCount: response.data.data.likeCount,
       }))
     } catch (err) {
-      console.error('Unable to dislike tweet:', err)
+      logSafeError('Unable to dislike tweet:', err)
     } finally {
       setTogglingTweetId(null)
     }

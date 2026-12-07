@@ -1,3 +1,4 @@
+import { logSafeError } from '../lib/safeLog'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -104,7 +105,7 @@ export default function Playlists() {
 
       setPlaylists(playlistsWithPreview)
     } catch (playlistError) {
-      console.error('Unable to load playlists:', playlistError)
+      logSafeError('Unable to load playlists:', playlistError)
       setError('Unable to load playlists right now.')
     } finally {
       setIsLoading(false)
@@ -171,7 +172,7 @@ export default function Playlists() {
       )
       setEditTarget(null)
     } catch (updateError) {
-      console.error('Unable to update playlist:', updateError)
+      logSafeError('Unable to update playlist:', updateError)
       setEditError(updateError.response?.data?.message || 'Unable to update playlist.')
     } finally {
       setIsSavingPlaylist(false)
@@ -203,7 +204,7 @@ export default function Playlists() {
       )
       setDeleteTarget(null)
     } catch (removeError) {
-      console.error('Unable to delete playlist:', removeError)
+      logSafeError('Unable to delete playlist:', removeError)
       setDeleteError(removeError.response?.data?.message || 'Unable to delete playlist.')
     } finally {
       setIsDeletingPlaylist(false)

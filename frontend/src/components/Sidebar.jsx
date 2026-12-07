@@ -1,3 +1,4 @@
+import { logSafeError } from '../lib/safeLog'
 import { useEffect, useState } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
@@ -43,7 +44,7 @@ export default function Sidebar({ isOpen, onClose, collapsed = false }) {
         )
       } catch (error) {
         if (!isMounted) return
-        console.error('Unable to load subscribed channels:', error)
+        logSafeError('Unable to load subscribed channels:', error)
         setSubscribedChannels([])
         setSubscriptionsError('Unable to load subscriptions.')
       } finally {

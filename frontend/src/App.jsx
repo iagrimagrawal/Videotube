@@ -1,3 +1,4 @@
+import { logSafeError } from './lib/safeLog'
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom'
 import { useAuthStore } from './store/authStore'
 import { useEffect, useState } from 'react'
@@ -34,7 +35,7 @@ export default function App() {
       await apiClient.get('/healthcheck', { timeout: HEALTHCHECK_TIMEOUT_MS })
       setBackendStatus('online')
     } catch (error) {
-      console.error('Backend is not reachable:', error)
+      logSafeError('Backend is not reachable:', error)
       setBackendStatus('offline')
     }
   }

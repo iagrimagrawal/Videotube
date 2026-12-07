@@ -1,3 +1,4 @@
+import { logSafeError } from '../lib/safeLog'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
@@ -198,7 +199,7 @@ export default function Channel({ initialTab = 'home' }) {
               ...profileResponse.data.data,
             }
           } catch (profileError) {
-            console.error('Unable to load channel profile:', profileError)
+            logSafeError('Unable to load channel profile:', profileError)
           }
         }
 
@@ -214,7 +215,7 @@ export default function Channel({ initialTab = 'home' }) {
         setTweets(nextTweets)
       } catch (fetchError) {
         if (!isMounted) return
-        console.error('Error loading channel:', fetchError)
+        logSafeError('Error loading channel:', fetchError)
         setError('Unable to load channel content right now.')
       } finally {
         if (isMounted) setIsLoading(false)
@@ -264,7 +265,7 @@ export default function Channel({ initialTab = 'home' }) {
       setAuthUser(nextUser)
       localStorage.setItem('user', JSON.stringify(nextUser))
     } catch (uploadError) {
-      console.error(`Unable to update ${imageType}:`, uploadError)
+      logSafeError(`Unable to update ${imageType}:`, uploadError)
       setProfileImageError(uploadError.response?.data?.message || `Unable to update ${imageType}.`)
     } finally {
       setUpdatingProfileImage('')
@@ -350,7 +351,7 @@ export default function Channel({ initialTab = 'home' }) {
         confirmPassword: '',
       })
     } catch (changeError) {
-      console.error('Unable to change password:', changeError)
+      logSafeError('Unable to change password:', changeError)
       setPasswordError(changeError.response?.data?.message || 'Unable to change password.')
     } finally {
       setChangingPassword(false)
@@ -413,7 +414,7 @@ export default function Channel({ initialTab = 'home' }) {
       localStorage.setItem('user', JSON.stringify(nextUser))
       setNameSuccess('Name changed successfully.')
     } catch (changeError) {
-      console.error('Unable to change name:', changeError)
+      logSafeError('Unable to change name:', changeError)
       setNameError(changeError.response?.data?.message || 'Unable to change name.')
     } finally {
       setChangingName(false)
@@ -439,7 +440,7 @@ export default function Channel({ initialTab = 'home' }) {
         subscriberCount: response.data.data?.subscriberCount ?? currentUser?.subscriberCount ?? 0,
       }))
     } catch (subscriberError) {
-      console.error('Unable to load subscribers:', subscriberError)
+      logSafeError('Unable to load subscribers:', subscriberError)
       setSubscribersError(subscriberError.response?.data?.message || 'Unable to load subscribers.')
     } finally {
       setIsLoadingSubscribers(false)
@@ -564,7 +565,7 @@ export default function Channel({ initialTab = 'home' }) {
       mergeUpdatedVideo(response.data.data)
       closeVideoUpdateDialog()
     } catch (updateError) {
-      console.error('Unable to update video:', updateError)
+      logSafeError('Unable to update video:', updateError)
       setVideoActionError(updateError.response?.data?.message || 'Unable to update video.')
     } finally {
       setUpdatingVideo(false)
@@ -591,7 +592,7 @@ export default function Channel({ initialTab = 'home' }) {
       )
       setVideoToDelete(null)
     } catch (deleteError) {
-      console.error('Unable to delete video:', deleteError)
+      logSafeError('Unable to delete video:', deleteError)
       setVideoActionError(deleteError.response?.data?.message || 'Unable to delete video.')
     } finally {
       setDeletingVideo(false)
@@ -616,7 +617,7 @@ export default function Channel({ initialTab = 'home' }) {
       mergeUpdatedVideo(response.data.data)
       setVideoVisibilityTarget(null)
     } catch (visibilityError) {
-      console.error('Unable to update video visibility:', visibilityError)
+      logSafeError('Unable to update video visibility:', visibilityError)
       setVideoActionError(visibilityError.response?.data?.message || 'Unable to update video visibility.')
     } finally {
       setUpdatingVisibility(false)

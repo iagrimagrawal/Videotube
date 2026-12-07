@@ -1,3 +1,4 @@
+import { logSafeError } from '../lib/safeLog'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -108,7 +109,7 @@ export default function LikedVideos() {
       setLikedVideos(normalizeLikedVideos(response.data.data))
       setActionError('')
     } catch (likedError) {
-      console.error('Unable to load liked videos:', likedError)
+      logSafeError('Unable to load liked videos:', likedError)
       setError(likedError.response?.data?.message || 'Unable to load liked videos right now.')
     } finally {
       setIsLoading(false)
@@ -146,7 +147,7 @@ export default function LikedVideos() {
       await navigator.clipboard.writeText(getShareUrl(shareVideo._id))
       setHasCopiedShareLink(true)
     } catch (copyError) {
-      console.error('Unable to copy share link:', copyError)
+      logSafeError('Unable to copy share link:', copyError)
     }
   }
 
@@ -197,7 +198,7 @@ export default function LikedVideos() {
 
       setSavePlaylists(playlistsWithPreview)
     } catch (savePlaylistError) {
-      console.error('Unable to load playlists:', savePlaylistError)
+      logSafeError('Unable to load playlists:', savePlaylistError)
       setSaveError('Unable to load playlists.')
     } finally {
       setSaveLoading(false)
@@ -260,7 +261,7 @@ export default function LikedVideos() {
         )
       )
     } catch (savePlaylistError) {
-      console.error('Unable to update playlist save:', savePlaylistError)
+      logSafeError('Unable to update playlist save:', savePlaylistError)
       setSaveError(savePlaylistError.response?.data?.message || 'Unable to update playlist.')
     } finally {
       setSavingPlaylistId('')
@@ -309,7 +310,7 @@ export default function LikedVideos() {
       setNewPlaylistName('')
       setNewPlaylistDescription('')
     } catch (createPlaylistError) {
-      console.error('Unable to create playlist:', createPlaylistError)
+      logSafeError('Unable to create playlist:', createPlaylistError)
       setSaveError(createPlaylistError.response?.data?.message || 'Unable to create playlist.')
     } finally {
       setCreatingPlaylist(false)
@@ -332,7 +333,7 @@ export default function LikedVideos() {
 
       setLikedVideos((currentVideos) => currentVideos.filter((video) => video._id !== videoId))
     } catch (removeError) {
-      console.error('Unable to remove liked video:', removeError)
+      logSafeError('Unable to remove liked video:', removeError)
       setActionError(removeError.response?.data?.message || 'Unable to remove video from liked videos.')
     } finally {
       setRemovingVideoId('')

@@ -1,3 +1,4 @@
+import { logSafeError } from '../lib/safeLog'
 import { useState, useRef, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
@@ -70,7 +71,7 @@ export default function Navbar({ onToggleSidebar, sidebarOpen }) {
       }))
       setSearchSuggestions(suggestions)
     } catch (error) {
-      console.error('Search error:', error)
+      logSafeError('Search error:', error)
       // Show mock suggestions on error
       if (query.length > 0) {
         setSearchSuggestions([
@@ -120,7 +121,7 @@ export default function Navbar({ onToggleSidebar, sidebarOpen }) {
       navigate('/login')
       setShowUserDropdown(false)
     } catch (error) {
-      console.error('Delete account error:', error)
+      logSafeError('Delete account error:', error)
       alert('Error deleting account. Please try again.')
     }
   }
